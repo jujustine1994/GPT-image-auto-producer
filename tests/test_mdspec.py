@@ -1,0 +1,172 @@
+import pytest
+
+from mdspec import SpecError, mark_done, md_skip_reason, parse_spec
+
+SAMPLE = """# 生圖需求
+
+- 出場人物：header should be ignored
+
+### cg ch04_03（一般）
+- 預期畫面：一句話描述
+  - 子項：不算
+- 劇情位置：Ch4
+- 出場人物：lido base、tirana dressed、enemy dragon；備註
+- 底圖：無
+- 已處理：
+- 狀態：定稿
+
+```prompt
+第一行
+  第二行 保留縮排
+```
+
+### cg ch04_04 ★ 精緻
+- 預期畫面：x
+- 劇情位置：x
+- 出場人物：無
+- 底圖：cg ch04_03
+- 已處理：true
+
+```prompt
+差分
+```
+
+### cg ch04_05
+- 預期畫面：x
+- 劇情位置：x
+- 出場人物：待填
+- 底圖：無
+- 已處理：
+- 狀態：待審草案
+
+```prompt
+```
+"""
+
+
+def test_parse_tags_strip_grade_marks():
+    assert [s.tag for s in parse_spec(SAMPLE)] == ["cg ch04_03", "cg ch04_04", "cg ch04_05"]
+
+
+def test_header_before_first_section_ignored():
+    assert parse_spec(SAMPLE)[0].cast[0] == "lido base"
+
+
+def test_cast_codes_and_note():
+    assert parse_spec(SAMPLE)[0].cast == ["lido base", "tirana dressed", "enemy dragon"]
+
+
+def test_indented_subitems_not_fields():
+    assert "子項" not in parse_spec(SAMPLE)[0].fields
+
+
+def test_prompt_verbatim():
+    assert parse_spec(SAMPLE)[0].prompt == "第一行\n  第二行 保留縮排"
+
+
+def test_cast_none_and_tbd():
+    s = parse_spec(SAMPLE)
+    assert s[1].cast is None and not s[1].cast_tbd
+    assert s[2].cast_tbd
+
+
+def test_base_tag():
+    s = parse_spec(SAMPLE)
+    assert s[1].base == "cg ch04_03"
+    assert s[0].base is None
+
+
+def test_skip_reasons():
+    assert [md_skip_reason(s) for s in parse_spec(SAMPLE)] == [None, "processed", "pending_review"]
+
+
+def test_empty_prompt_reason():
+    text = "### a\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\n\n```\n"
+    assert md_skip_reason(parse_spec(text)[0]) == "empty_prompt"
+
+
+def test_cast_tbd_reason():
+    text = "### a\n- 出場人物：待填\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n"
+    assert md_skip_reason(parse_spec(text)[0]) == "cast_tbd"
+
+
+def test_duplicate_tag_raises():
+    with pytest.raises(SpecError):
+        parse_spec(SAMPLE + "\n### cg ch04_03\n- 已處理：\n")
+
+
+def test_field_order_free():
+    text = "### a\n- 已處理：true\n- 出場人物：x y\n- 底圖：無\n"
+    s = parse_spec(text)[0]
+    assert s.done and s.cast == ["x y"]
+
+
+def test_prompt_fence_hides_headings_and_fields():
+    text = ("### a\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\n"
+            "### not a section\n- 狀態：待審\n- 已處理：true\n```\n")
+    sections = parse_spec(text)
+    assert len(sections) == 1
+    s = sections[0]
+    assert md_skip_reason(s) is None
+    assert s.prompt == "### not a section\n- 狀態：待審\n- 已處理：true"
+
+
+def _write(tmp_path, data: bytes):
+    p = tmp_path / "cg.md"
+    p.write_bytes(data)
+    return p
+
+
+def test_writeback_only_changes_done_line(tmp_path):
+    p = _write(tmp_path, SAMPLE.encode("utf-8"))
+    mark_done(p, "cg ch04_03")
+    before = SAMPLE.splitlines()
+    after = p.read_text(encoding="utf-8").splitlines()
+    diff = [(a, b) for a, b in zip(before, after) if a != b]
+    assert diff == [("- 已處理：", "- 已處理：true")]
+    assert len(before) == len(after)
+
+
+def test_writeback_preserves_crlf_and_bom(tmp_path):
+    original = b"\xef\xbb\xbf" + SAMPLE.replace("\n", "\r\n").encode("utf-8")
+    p = _write(tmp_path, original)
+    mark_done(p, "cg ch04_05")
+    expected = original.replace(
+        "- 已處理：\r\n- 狀態：待審草案".encode("utf-8"),
+        "- 已處理：true\r\n- 狀態：待審草案".encode("utf-8"))
+    assert p.read_bytes() == expected
+
+
+def test_writeback_mixed_line_endings(tmp_path):
+    text = "### a\r\n- 出場人物：無\n- 已處理：\r\n- 底圖：無\n"
+    p = _write(tmp_path, text.encode("utf-8"))
+    mark_done(p, "a")
+    assert p.read_bytes() == text.replace("- 已處理：\r\n", "- 已處理：true\r\n").encode("utf-8")
+
+
+def test_writeback_relocates_by_tag(tmp_path):
+    p = _write(tmp_path, SAMPLE.encode("utf-8"))
+    parse_spec(p.read_text(encoding="utf-8"))
+    p.write_text("前言\n" * 5 + SAMPLE, encoding="utf-8")
+    mark_done(p, "cg ch04_05")
+    s = {x.tag: x for x in parse_spec(p.read_text(encoding="utf-8"))}
+    assert s["cg ch04_05"].done and not s["cg ch04_03"].done
+
+
+def test_writeback_skips_fake_field_in_prompt(tmp_path):
+    text = "### a\n```prompt\n- 已處理：\n```\n- 已處理：\n"
+    p = _write(tmp_path, text.encode("utf-8"))
+    mark_done(p, "a")
+    assert p.read_text(encoding="utf-8") == "### a\n```prompt\n- 已處理：\n```\n- 已處理：true\n"
+
+
+def test_writeback_missing_tag_raises(tmp_path):
+    p = _write(tmp_path, SAMPLE.encode("utf-8"))
+    with pytest.raises(SpecError):
+        mark_done(p, "nope")
+
+
+def test_writeback_existing_value_overwritten(tmp_path):
+    p = _write(tmp_path, "### a\n- 已處理：  \n".encode("utf-8"))
+    mark_done(p, "a")
+    assert p.read_text(encoding="utf-8") == "### a\n- 已處理：true\n"

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 14px "Microsoft JhengHei", sans-serif; width: 320px; margin: 12px; }
+  #status { margin: 8px 0; }
+  textarea { width: 100%; height: 120px; font: 12px Consolas, monospace; }
+  button { font: inherit; padding: 4px 12px; }
+  #version { color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+  <strong>GPT Image Producer</strong>
+  <div id="version"></div>
+  <div id="status">檢查中…</div>
+  <button id="connect">立即連接</button>
+  <p>出問題時把下面的診斷文字交給維護者：</p>
+  <textarea id="details" readonly></textarea>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+# PITFALLS
+
+## P1: ChatGPT 頁面元素（2026-10-20 實測，zh-TW 介面，Plus 帳號）
+- **問題**：ChatGPT 改版頻繁、aria-label 會跟介面語言變
+- **解法**：所有定位集中在 `extension/chatgpt.js` 的 `CONFIG`。實測結果：
+  - 輸入框 `form .ProseMirror[contenteditable="true"]`；用 `paste` ClipboardEvent 插入可保留換行與縮排
+  - 模式切換：`[role="group"]` 內兩個 `button[aria-pressed]`（對話／工作），`aria-pressed="true"` 是目前模式
+  - 製作圖像：點「新增檔案和更多內容」→ 選單出現要約 1 秒 → 點文字以「製作圖像」開頭的按鈕；選中後編輯器內有 `[data-system-hint-type="picture_v2"]`
+  - 上傳：`form input[type=file][accept="image/*"][multiple]`，設 files＋`change`；完成＝縮圖數到位且 form 內 `circle`（進度圈）消失
+  - 送出 `form button[type=submit]`；生成中有「停止」按鈕或 `[data-testid="image-gen-loading-game-board"]`
+  - 對話：`[data-turn-key]` 一個 turn 含使用者＋助理；`[data-talvt-turn-state="complete"]` 表示結束；使用者區塊 `[data-chatgpt-search-unit-key$=":user"]`
+  - 生成圖是 `blob:` 網址，在頁面內 `fetch(src)` 可拿到原尺寸 PNG（實測 1254×1254 約 1.2–1.6 MB），不需額外網域權限
+- **禁止**：用 aria-label 判斷模式按鈕或送出鈕（會跟語言變）
+
+## P2: 頁面剛載入時點擊會被忽略
+- **問題**：導到新對話後立刻點「工作」沒反應，第二次點才切換
+- **原因**：輸入框已出現但 React 還沒接上事件
+- **解法**：worker 對模式切換重試最多 5 次（每次等 2 秒）；選單重試 4 次（2026-10-20 實測重用分頁時曾 `tool_missing`，原本 2 次不夠，原因未完全確定，見 TODO）
+
+## P3: Work 額度橫幅不是產圖上限
+- **問題**：`form aside[role=status]` 顯示「你的工作使用量暫時已用完…於 星期日 重置」
+- **解法**：`limitIgnore` 排除含「工作使用量」的文字；對話模式仍可產圖（使用者 2026-10-20 確認）
+
+## P4: 產圖速率限制是助理的文字回覆，不是橫幅
+- **問題**：產太快時 ChatGPT 直接回「目前因圖片生成速率限制，無法產生新的…，需要等待約 3 分鐘。」，原本會被當成「只回文字」→ 補送 → 標失敗
+- **解法**：`limitPatterns` 加「速率限制」系列；`limits.py` 的相對時間觸發詞加「等待」，才解析得出「等待約 3 分鐘」
+- **注意**：還沒在工具實跑中撞到過，第一次撞到要確認會自動等待
+
+## P5: 200% 縮放螢幕上視窗被切
+- **問題**：固定 `geometry("1180x900")`，在 2880x1800（200%）螢幕上只看得到佇列，狀態清單在視窗外、邊框拉不到；Treeview `rowheight=26` 字被切
+- **解法**：視窗依 `winfo_reqheight` 與螢幕高度計算；列高用字型 `linespace + 8`

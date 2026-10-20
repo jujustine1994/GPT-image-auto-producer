@@ -1,0 +1,130 @@
+"""佇列列（MD＋輸出資料夾）→ 可派工作清單。
+
+📖 設計說明：docs/superpowers/specs/2026-10-19-gpt-image-auto-producer-design.md §4、§5
+"""
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import re
+
+from mdspec import FIELD_DONE, SpecError, md_skip_reason, parse_spec
+
+READY = "ready"
+SKIPPED = "skipped"
+FAILED = "failed"
+
+JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_tag", "done_field_missing")
+_BAD_TAG = re.compile(r'[\\/:*?"<>|]')
+ROW_ERRORS = ("md_missing", "md_unreadable", "duplicate_tag", "out_missing", "ref_missing")
+REF_EXTS = (".png", ".jpg", ".webp")
+
+
+@dataclass
+class QueueRow:
+    enabled: bool = True
+    md_path: str = ""
+    out_dir: str = ""
+    ref_dir: str = ""  # 空 = 用共用參考圖資料夾
+
+
+@dataclass
+class Job:
+    row_index: int
+    md_path: Path
+    out_dir: Path
+    tag: str
+    prompt: str
+    images: list = field(default_factory=list)
+    status: str = READY
+    reason: str | None = None
+
+    @property
+    def key(self) -> str:
+        return job_key(self.md_path, self.tag)
+
+
+def job_key(md_path, tag: str) -> str:
+    return os.path.normcase(str(Path(md_path).resolve())) + "|" + tag
+
+
+def output_path(job: Job) -> Path:
+    return job.out_dir / f"{job.tag}.png"
+
+
+def find_ref(ref_dir: Path, code: str) -> Path | None:
+    """大小寫敏感：Windows 檔案系統不分大小寫，所以用目錄清單精確比對檔名。"""
+    try:
+        names = set(os.listdir(ref_dir))
+    except OSError:
+        return None
+    for ext in REF_EXTS:
+        if code + ext in names:
+            return Path(ref_dir) / (code + ext)
+    return None
+
+
+def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
+    md = Path(row.md_path)
+    if not md.is_file():
+        return [], "md_missing"
+    try:
+        sections = parse_spec(md.read_text(encoding="utf-8-sig"))
+    except SpecError:
+        return [], "duplicate_tag"
+    except (OSError, UnicodeDecodeError):
+        return [], "md_unreadable"
+    out = Path(row.out_dir) if row.out_dir else None
+    if out is None or not out.is_dir():
+        return [], "out_missing"
+    ref_raw = row.ref_dir or shared_ref_dir
+    ref = Path(ref_raw) if ref_raw else None
+    needs_ref = any(s.cast and md_skip_reason(s) is None for s in sections)
+    if needs_ref and (ref is None or not ref.is_dir()):
+        return [], "ref_missing"
+
+    tags = {s.tag for s in sections}
+    jobs = []
+    for s in sections:
+        job = Job(row_index=index, md_path=md, out_dir=out, tag=s.tag, prompt=s.prompt)
+        jobs.append(job)
+        reason = md_skip_reason(s)
+        if reason:
+            job.status, job.reason = SKIPPED, reason
+            continue
+        # 送出前就攔下：生完圖才發現存不了檔或寫不回 MD，會每輪重產燒額度
+        if _BAD_TAG.search(s.tag) or s.tag.rstrip(" .") != s.tag:
+            job.status, job.reason = FAILED, "bad_tag"
+            continue
+        if FIELD_DONE not in s.fields:
+            job.status, job.reason = FAILED, "done_field_missing"
+            continue
+        if s.base:
+            if s.base not in tags:
+                job.status, job.reason = FAILED, "base_unknown"
+                continue
+            base_file = out / f"{s.base}.png"
+            if not base_file.is_file():
+                job.status, job.reason = SKIPPED, "base_missing"
+                continue
+            job.images.append(base_file)
+        for code in s.cast or []:
+            path = find_ref(ref, code)
+            if path is None:
+                job.status, job.reason = FAILED, f"missing_ref:{code}"
+                job.images = []
+                break
+            job.images.append(path)
+    return jobs, None
+
+
+def build_jobs(rows: list[QueueRow], shared_ref_dir: str) -> tuple[list[Job], list[str]]:
+    jobs, errors = [], []
+    for i, row in enumerate(rows):
+        if not row.enabled or not row.md_path.strip():
+            continue
+        row_jobs, error = _row_jobs(i, row, shared_ref_dir)
+        if error:
+            errors.append(f"row {i + 1}: row_error:{error}")
+        jobs.extend(row_jobs)
+    return jobs, errors

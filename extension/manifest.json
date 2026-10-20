@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "GPT Image Producer",
+  "version": "0.1.0",
+  "description": "連接本機 GPT Image Producer，只操作工具自己開的 ChatGPT 視窗。",
+  "minimum_chrome_version": "120",
+  "permissions": ["scripting", "storage", "alarms"],
+  "host_permissions": ["https://chatgpt.com/*", "http://127.0.0.1:43191/*"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "action": {"default_popup": "popup.html", "default_title": "GPT Image Producer"}
+}

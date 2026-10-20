@@ -1,0 +1,14 @@
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+*.pem
+*.log
+logs/
+cache/
+runtime/
+profiles/
+extension/local-config.json
+.superpowers/
+test_run/out/
