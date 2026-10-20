@@ -26,6 +26,10 @@
 - **解法**：`limitPatterns` 加「速率限制」系列；`limits.py` 的相對時間觸發詞加「等待」，才解析得出「等待約 3 分鐘」
 - **注意**：還沒在工具實跑中撞到過，第一次撞到要確認會自動等待
 
+## P6: 多設定檔與視窗被還原（沿用 Civit Helper 實測）
+- **問題**：多 Chrome 設定檔的人直接開 chrome.exe 會跳「選擇設定檔」，擴充功能不會啟動；Windows 上 `state:'minimized'` 可能被無視，或導航時視窗被還原跳到前面
+- **解法**：`chrome.extension_profile()` 從 `Local State` 與各設定檔的 Preferences 找擴充功能 ID，帶 `--profile-directory`；worker 在建立視窗與每次導航後呼叫 `keepMinimized()`
+
 ## P5: 200% 縮放螢幕上視窗被切
 - **問題**：固定 `geometry("1180x900")`，在 2880x1800（200%）螢幕上只看得到佇列，狀態清單在視窗外、邊框拉不到；Treeview `rowheight=26` 字被切
 - **解法**：視窗依 `winfo_reqheight` 與螢幕高度計算；列高用字型 `linespace + 8`

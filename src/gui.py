@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
+import chrome
 from jobs import QueueRow, build_jobs
 from logger import PROJECT_ROOT, _write_log
 from profiles import (ROW_COUNT, Profile, delete_profile, get_last, list_profiles, load_profile,
@@ -22,8 +23,12 @@ try:  # 高 DPI 感知（需在 Tk() 前呼叫）
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
 except Exception:
     pass
+try:  # 工作列用工具自己的 icon，不歸到 pythonw 底下
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CTH.GPTImageProducer")
+except Exception:
+    pass
 
-F = ("Microsoft JhengHei", 12)       # 主要文字
+F =("Microsoft JhengHei", 12)       # 主要文字
 FS = ("Microsoft JhengHei", 11)      # 次要／說明文字／status bar
 FB = ("Microsoft JhengHei", 12, "bold")
 FM = ("Consolas", 12)                # monospace / log 區
@@ -33,6 +38,7 @@ PROFILES_DIR = Path(PROJECT_ROOT) / "profiles"
 STATE_DB = Path(PROJECT_ROOT) / "runtime" / "state.db"
 DEFAULT_PROFILE = "預設"
 STATUS_COLORS = {"neutral": "gray", "ok": "#2E7D32", "error": "#C62828"}
+CONNECT_WAIT_SEC = 45  # 按開始時等擴充功能連線的上限（MV3 alarm 最慢 30 秒喚醒一次）
 
 
 class ToolApp:
@@ -48,13 +54,28 @@ class ToolApp:
         self._save_job = None
         self._paused = False
         self._lockable = []
+        self._connect_deadline = None
 
         self._apply_fonts()
         self._build_ui()
         self._load_initial_profile()
         self._poll_queue()
         self._poll_connection()
+        self.root.after(1500, self._auto_open_chrome)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ---- 自動開 Chrome ----
+
+    def _auto_open_chrome(self) -> str:
+        result = chrome.ensure_chrome(self.bridge.connected(),
+                                      chrome.paired_extension_id(Path(PROJECT_ROOT) / "runtime"))
+        if result == "launched":
+            self.status_var.set("已自動開啟 Chrome，等待擴充功能連線…")
+            _write_log("chrome launched by tool")
+        elif result == "not_found":
+            self.status_var.set("找不到 Chrome，請自己打開 Chrome")
+            _write_log("chrome not found", "WARN")
+        return result
 
     # ---- 外觀 ----
 
@@ -387,6 +408,15 @@ class ToolApp:
         if not any(j.status == "ready" for j in jobs):
             messagebox.showinfo("沒有可跑的圖", "目前沒有可以跑的段落，請看狀態清單的原因。")
             return
+        if not self.bridge.connected(within_sec=60) and self._connect_deadline is None:
+            # 先幫使用者開 Chrome（或等已開的 Chrome 喚醒擴充功能），連上後自動開始
+            self._auto_open_chrome()
+            self._connect_deadline = datetime.now().timestamp() + CONNECT_WAIT_SEC
+            self.status_var.set("等待擴充功能連線，連上後自動開始…")
+            self.btn_start.config(state="disabled")
+            self.root.after(1000, self._wait_connect_then_start)
+            return
+        self._connect_deadline = None
         if not self.bridge.connected(within_sec=60):
             if not messagebox.askyesno("擴充功能未連線",
                                        "還沒偵測到 Chrome 擴充功能連線。\n請確認 Chrome 開著並已載入擴充功能。\n\n仍要開始嗎？"):
@@ -395,6 +425,15 @@ class ToolApp:
         self._paused = False
         self._set_running_ui(True)
         self.runner.start()
+
+    def _wait_connect_then_start(self):
+        if self._connect_deadline is None:
+            return
+        if self.bridge.connected() or datetime.now().timestamp() >= self._connect_deadline:
+            self.btn_start.config(state="normal")
+            self._start()  # 連上就直接跑；逾時則走原本的「仍要開始嗎？」詢問
+            return
+        self.root.after(1000, self._wait_connect_then_start)
 
     def _toggle_pause(self):
         if not self.runner:
@@ -501,6 +540,10 @@ class ToolApp:
 
 def run(bridge):
     root = tk.Tk()
+    try:  # 視窗左上角與工作列的 icon（取代預設羽毛）
+        root.iconbitmap(default=str(Path(__file__).with_name("app_icon.ico")))
+    except tk.TclError:
+        pass
     ToolApp(root, bridge)
     # 依螢幕可用大小開視窗：固定 900 高在 1440x900 螢幕上會超出底部，邊框拉不到
     root.update_idletasks()

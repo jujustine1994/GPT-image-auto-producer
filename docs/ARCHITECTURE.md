@@ -15,6 +15,8 @@
 - tkinter 單一視窗：設定、掃描（預覽）、開始（＝掃描＋開始）／暫停／停止／立即恢復、狀態清單＋執行紀錄並排、連線燈；視窗依螢幕大小開（支援 200% 縮放）
 - 存圖：頁面內 `fetch(blob:)` 取原始檔，PNG 原樣寫入；實測與 ChatGPT 下載鈕存的檔案 SHA256 相同
 - 無黑窗啟動：VBS → `launcher.ps1 -Silent` → pythonw；錯誤彈窗，traceback 在 `logs\last_error.txt`
+- 自動開 Chrome：工具啟動 1.5 秒後、按開始時，擴充功能沒連上且 Chrome 沒在跑就開 Chrome（縮小、不搶焦點；用 `runtime/extension-pair.json` 的擴充功能 ID 找出裝了它的設定檔，帶 `--profile-directory`；不開遠端除錯）；Chrome 已開就等 alarm 喚醒，不另開視窗。按開始時最多等 45 秒，連上自動開始
+- icon：擴充功能 `extension/icons/`（16/32/48/128）、工具視窗 `src/app_icon.ico`，工作列用 AppUserModelID `CTH.GPTImageProducer`
 
 **實機驗收（2026-10-20）：** 擴充功能＋最小化視窗跑通 2 張（不帶參考圖 36 秒、帶 1 張參考圖 1 分 17 秒），PNG 存檔與 MD 寫回都正確
 
@@ -40,6 +42,8 @@ root/
     profiles.py   ← 專案設定檔
     limits.py     ← 上限訊息 → 恢復時間
     imaging.py    ← 存 PNG（非 PNG 先轉檔）
+    chrome.py     ← 找 chrome.exe、判斷是否在跑、必要時開 Chrome
+    app_icon.ico/png ← 工具視窗 icon
     store.py      ← SQLite 進行中紀錄、單一執行鎖
     fsutil.py     ← 暫存檔＋替換（檔案被鎖時重試）
     logger.py     ← logs/app.log
@@ -49,6 +53,7 @@ root/
     worker.js     ← service worker：輪詢本機、管理分頁、submit 流程
     chatgpt.js    ← 頁面操作與所有 ChatGPT 元素定位（改版只改這裡）
     popup.html/js ← 連線診斷
+    icons/        ← 擴充功能 icon（16/32/48/128）
   tests/          ← pytest
   test_run/       ← 實機測試包：test.md（2 段）、refs/（參考圖）、out/（輸出，gitignore）
   docs/

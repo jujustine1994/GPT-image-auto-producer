@@ -29,6 +29,14 @@ async function waitLoaded(tabId, ms = 45000) {
   fail('LOAD_TIMEOUT', 'tab load timeout');
 }
 
+// Windows 上 Chrome 可能無視 state:'minimized'，或在導航時把視窗還原（Civit Helper 實測），每次導航後補縮一次
+async function keepMinimized(windowId) {
+  try {
+    const win = await chrome.windows.get(windowId);
+    if (win.state !== 'minimized') await chrome.windows.update(windowId, {state: 'minimized', focused: false});
+  } catch { /* 視窗不見了交給 verifyTab 判斷 */ }
+}
+
 async function verifyTab(tabId) {
   const owned = await ownedTabs();
   const saved = owned[tabId];
@@ -67,6 +75,7 @@ async function openTab() {
   const win = await chrome.windows.create({url: BASE + '/', type: 'normal', state: 'minimized', focused: false});
   const tab = win.tabs?.[0];
   if (!tab?.id) fail('WINDOW_FAILED', 'cannot create window');
+  await keepMinimized(win.id);
   await waitLoaded(tab.id);
   const marker = crypto.randomUUID();
   await chrome.scripting.executeScript({target: {tabId: tab.id},
@@ -135,6 +144,7 @@ async function submit(command) {
     await sleep(200);
   }
   await waitLoaded(tab.id);
+  await keepMinimized(tab.windowId);
   await verifyTab(command.tabId);
   const ready = await waitFor(tab.id, p => p.composer, 30000);
   if (!ready) fail('NEEDS_USER', 'composer_missing');
