@@ -86,6 +86,21 @@ class FakeBridge:
         return [kw for op, kw in self.calls if op == name]
 
 
+class FakeWindows:
+    """取代 chrome.ToolWindows：記錄 track / minimize，不碰真的視窗。"""
+
+    def __init__(self):
+        self.tracked = 0
+        self.minimized = 0
+
+    def track(self, action):
+        self.tracked += 1
+        return action()
+
+    def minimize(self):
+        self.minimized += 1
+
+
 @pytest.fixture
 def env(tmp_path):
     out = tmp_path / "out"
@@ -103,7 +118,7 @@ def make(env, body, status_script=None, submit_errors=None, tabs=2, delay=30):
     bridge = FakeBridge(clock, status_script, submit_errors)
     events = queue.Queue()
     store = Store(tmp / "state.db")
-    r = Runner(p, bridge, events, store, clock=clock.now, sleep=clock.sleep)
+    r = Runner(p, bridge, events, store, clock=clock.now, sleep=clock.sleep, windows=FakeWindows())
     return r, bridge, events, md, out, clock
 
 
@@ -131,6 +146,130 @@ def test_happy_path_saves_png_and_marks_done(env):
     assert job_events(evts, "done") == ["cg a"]
     assert states(evts)[-1] == "finished"
     assert bridge.ops("closeTabs")
+
+
+def test_refused_written_to_failure_list_with_reply(env):
+    from failures import read_failures
+    reply = "非常抱歉，但我們創作的圖像可能違反了我們關於裸露、性或色情內容的防範機制。"
+    r, bridge, events, md, out, _ = make(env, section("cg a"), {"cg a": [{"state": "refused", "reply": reply}]})
+    r.run()
+    rows = read_failures(out)
+    assert [(x["md"], x["tag"], x["reason"]) for x in rows] == [("cg.md", "cg a", "被 ChatGPT 拒絕（R18）")]
+    assert "色情內容" in rows[0]["reply"]
+    assert "- 已處理：\n" in md.read_text(encoding="utf-8")  # MD 不寫失敗原因
+
+
+R18_REPLY = "非常抱歉，但我們創作的圖像可能違反了我們關於裸露、性或色情內容的防範機制。如果你認為此判定有誤，請重試或編輯你的提示詞。"
+
+
+@pytest.mark.parametrize("reply", [R18_REPLY, "這張圖含有色情元素", "涉及性暗示", "人物裸露"])
+def test_r18_refusal_is_classified(env, reply):
+    r, bridge, events, *_ = make(env, section("cg a"), {"cg a": [{"state": "refused", "reply": reply}]})
+    r.run()
+    evts = drain(events)
+    assert [e[3] for e in evts if e[0] == "job" and e[2] == "failed"] == ["refused_r18"]
+
+
+def run_until_paused_or_done(r):
+    original_tick = r._tick
+
+    def tick():
+        original_tick()
+        if r.scheduler.paused:
+            r.stop()  # 暫停就結束這輪，測試不會卡住
+    r._tick = tick
+    r.run()
+
+
+def test_r18_refusals_do_not_trip_circuit_breaker(env):
+    # R18 被擋＝ChatGPT 正常在回應，不是額度偵測失靈，連續幾張都不該暫停
+    body = "".join(section(t) for t in "abcde")
+    script = {t: [{"state": "refused", "reply": R18_REPLY}] for t in "abcde"}
+    r, bridge, events, *_ = make(env, body, script, tabs=1, delay=5)
+    run_until_paused_or_done(r)
+    evts = drain(events)
+    assert ("state", "needs_user", "consecutive_failures") not in evts
+    assert len(bridge.ops("submit")) == 5
+
+
+def test_other_refusals_still_trip_circuit_breaker(env):
+    body = "".join(section(t) for t in "abcde")
+    script = {t: [{"state": "refused", "reply": "我無法協助這個請求。"}] for t in "abcde"}
+    r, bridge, events, *_ = make(env, body, script, tabs=1, delay=5)
+    run_until_paused_or_done(r)
+    evts = drain(events)
+    assert ("state", "needs_user", "consecutive_failures") in evts
+    assert len(bridge.ops("submit")) == 3
+
+
+@pytest.mark.parametrize("flicker", [{"state": "refused", "reply": "違反"}, {"state": "limit", "message": "rate limit"}])
+def test_single_refused_or_limit_reading_is_not_trusted(env, flicker):
+    # 被拒／額度也要連續兩次一樣才採用，避免 ChatGPT 改版後狀態標示不準造成誤判
+    r, bridge, events, md, out, _ = make(env, section("cg a"), {"cg a": [flicker, {"state": "image"}]})
+    r.run()
+    assert (out / "cg a.png").exists()
+    assert job_events(drain(events), "failed") == []
+
+
+def test_refused_needs_two_readings(env):
+    r, bridge, events, *_ = make(env, section("cg a"), {"cg a": [{"state": "refused", "reply": "違反"}]})
+    r.run()
+    assert len(bridge.ops("status")) >= 2
+    assert job_events(drain(events), "failed") == ["cg a"]
+
+
+def test_resume_with_new_settings_applies_them(env):
+    # 暫停時改的設定（節奏、補送文字、佇列）按繼續後要套用到這一輪
+    r, bridge, events, md, out, clock = make(env, section("cg a"), {"cg a": [{"state": "image"}]}, tabs=2, delay=30)
+    new = Profile(tabs=5, delay_min=0, delay_max=3, limit_wait_min=7, job_timeout_min=33, followup_text="改過的補送")
+    new.rows = r.profile.rows
+    r.pause()
+    r.resume(new)
+    r._apply_controls()
+    s = r.scheduler
+    assert (s.tabs, s.delay_min, s.delay_max, s.limit_wait) == (5, 0, 3, 7 * 60)
+    assert r.job_timeout == 33 * 60
+    assert r.profile.followup_text == "改過的補送"
+    assert r.profile is not new  # 存的是複本，GUI 之後再改不會影響這一輪
+
+
+def test_resume_with_fewer_tabs_closes_idle_extra_tabs(env):
+    r, bridge, *_ = make(env, section("cg a"), tabs=3)
+    from runner import Slot
+    r.slots = [Slot(tab_id=1), Slot(tab_id=2), Slot(tab_id=3)]
+    new = Profile(tabs=1)
+    new.rows = r.profile.rows
+    r.resume(new)
+    r._apply_controls()
+    assert len(r.slots) == 1
+    assert sorted(kw["tabId"] for kw in bridge.ops("closeTab")) == [2, 3]
+
+
+def test_success_removes_old_failure_row(env):
+    from failures import FILE_NAME, record_failure
+    from datetime import datetime
+    tmp, out = env
+    record_failure(out, "cg.md", "cg a", "refused", "舊的被拒", datetime(2026, 10, 19, 9, 0))
+    r, *_ = make(env, section("cg a"), {"cg a": [{"state": "image"}]})
+    r.run()
+    assert not (out / FILE_NAME).exists()
+
+
+def test_leftover_tool_windows_closed_before_first_tab(env):
+    # 上次工具異常結束留下的視窗，開始前先收掉
+    r, bridge, *_ = make(env, section("cg a"), {"cg a": [{"state": "image"}]})
+    r.run()
+    ops = [op for op, _ in bridge.calls]
+    assert ops[0] == "closeTabs"
+    assert ops.index("closeTabs") < ops.index("openTab")
+
+
+def test_tool_windows_minimized_from_python(env):
+    # 擴充功能端縮小無效，openTab 要包在 ToolWindows.track 裡，送出後再補縮一次
+    r, bridge, *_ = make(env, section("cg a"), {"cg a": [{"state": "image"}]})
+    r.run()
+    assert r.windows.tracked == len(bridge.ops("openTab")) == 1
+    assert r.windows.minimized >= 1
 
 
 def test_image_needs_two_stable_readings(env):
@@ -173,7 +312,7 @@ def test_refused_fails_without_followup(env):
 
 
 def test_limit_waits_then_retries_same_job(env):
-    script = {"cg a": [{"state": "limit", "message": "Try again in 1 hour"}, {"state": "image"}]}
+    script = {"cg a": [{"state": "limit", "message": "Try again in 1 hour"}] * 2 + [{"state": "image"}]}  # 真的額度會連續讀到
     r, bridge, events, md, out, clock = make(env, section("cg a"), script)
     submit_times = []
     bridge.on_call = lambda op, kw: submit_times.append(clock.t) if op == "submit" else None
@@ -330,7 +469,7 @@ def test_scan_overlays_done(env):
 
 
 def test_limit_expiry_while_paused_stays_paused_then_finishes(env):
-    script = {"cg a": [{"state": "limit", "message": "Try again in 1 hour"}, {"state": "image"}]}
+    script = {"cg a": [{"state": "limit", "message": "Try again in 1 hour"}] * 2 + [{"state": "image"}]}  # 真的額度會連續讀到
     r, bridge, events, md, out, clock = make(env, section("cg a"), script)
     flags = {"paused": False, "resumed": False}
     original_tick = r._tick

@@ -36,11 +36,26 @@ def test_rows_padded_to_ten(tmp_path):
 
 
 def test_values_clamped(tmp_path):
+    # 只擋不合理的值（分頁 0、負數、最長小於最短），不設上限：要開多少分頁、間隔多短由使用者決定
     (tmp_path / "x.json").write_text(json.dumps(
-        {"tabs": 9, "delay_min": 40, "delay_max": 10, "limit_wait_min": 0,
-         "job_timeout_min": 1, "unknown": 5}), encoding="utf-8")
+        {"tabs": 0, "delay_min": 40, "delay_max": 10, "limit_wait_min": 0,
+         "job_timeout_min": 0, "unknown": 5}), encoding="utf-8")
     p = load_profile(tmp_path, "x")
-    assert (p.tabs, p.delay_min, p.delay_max, p.limit_wait_min, p.job_timeout_min) == (6, 40, 40, 1, 2)
+    assert (p.tabs, p.delay_min, p.delay_max, p.limit_wait_min, p.job_timeout_min) == (1, 40, 40, 1, 1)
+
+
+def test_no_upper_limits(tmp_path):
+    (tmp_path / "x.json").write_text(json.dumps(
+        {"tabs": 20, "delay_min": 0, "delay_max": 0, "limit_wait_min": 5000, "job_timeout_min": 500}),
+        encoding="utf-8")
+    p = load_profile(tmp_path, "x")
+    assert (p.tabs, p.delay_min, p.delay_max, p.limit_wait_min, p.job_timeout_min) == (20, 0, 0, 5000, 500)
+
+
+def test_negative_delay_becomes_zero(tmp_path):
+    (tmp_path / "x.json").write_text(json.dumps({"delay_min": -5, "delay_max": -1}), encoding="utf-8")
+    p = load_profile(tmp_path, "x")
+    assert (p.delay_min, p.delay_max) == (0, 0)
 
 
 def test_defaults():

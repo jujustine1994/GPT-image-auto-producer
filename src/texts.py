@@ -22,6 +22,7 @@ REASON_TEXT = {
     # 執行結果
     "no_image": "補送後仍沒有出圖",
     "refused": "被 ChatGPT 拒絕",
+    "refused_r18": "被 ChatGPT 拒絕（R18）",
     "timeout": "逾時沒出圖",
     "tab_lost": "工具分頁被關掉或導走",
     "error": "執行錯誤（看 log）",
@@ -55,8 +56,8 @@ NEEDS_USER_TEXT = {
 
 STATE_TEXT = {
     "running": "執行中",
-    "paused": "暫停中（進行中的圖會跑完）",
-    "stopping": "停止中：等進行中的圖跑完",
+    "paused": "暫停中（進行中的圖會跑完）：可以改節奏、補送文字和佇列，按「繼續」套用",
+    "stopping": "停止中：等手上正在產的圖跑完（約 1～3 分鐘），不會再送新的圖",
     "finished": "這一輪已結束",
 }
 

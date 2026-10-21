@@ -29,13 +29,9 @@ async function waitLoaded(tabId, ms = 45000) {
   fail('LOAD_TIMEOUT', 'tab load timeout');
 }
 
-// Windows 上 Chrome 可能無視 state:'minimized'，或在導航時把視窗還原（Civit Helper 實測），每次導航後補縮一次
-async function keepMinimized(windowId) {
-  try {
-    const win = await chrome.windows.get(windowId);
-    if (win.state !== 'minimized') await chrome.windows.update(windowId, {state: 'minimized', focused: false});
-  } catch { /* 視窗不見了交給 verifyTab 判斷 */ }
-}
+// ⚠ 不要在這裡用 chrome.windows.update(state:'minimized') 補縮小：Windows 上實測無效
+//   （Civit 2026-10-20 run_id=35：windows.get 回報已縮小，IsIconic 實際一直是 False）。
+//   縮小由 Python 端 chrome.ToolWindows 用 Win32 做（runner 包住 openTab，每次 submit 後再補縮）。
 
 async function verifyTab(tabId) {
   const owned = await ownedTabs();
@@ -75,7 +71,6 @@ async function openTab() {
   const win = await chrome.windows.create({url: BASE + '/', type: 'normal', state: 'minimized', focused: false});
   const tab = win.tabs?.[0];
   if (!tab?.id) fail('WINDOW_FAILED', 'cannot create window');
-  await keepMinimized(win.id);
   await waitLoaded(tab.id);
   const marker = crypto.randomUUID();
   await chrome.scripting.executeScript({target: {tabId: tab.id},
@@ -108,19 +103,6 @@ async function closeTabs() {
   return {closed: true};
 }
 
-async function selectImageTool(tabId) {
-  let state = await page(tabId, 'probe');
-  if (state.toolSelected) return;
-  // 頁面剛載入或分頁在背景時，第一次點「+」常被忽略，多試幾次
-  for (let attempt = 0; attempt < 4 && !state.toolSelected; attempt++) {
-    await page(tabId, 'openToolMenu');
-    if (!await waitFor(tabId, p => p.menuItem, 5000)) continue;
-    await page(tabId, 'clickImageTool');
-    state = await waitFor(tabId, p => p.toolSelected, 5000) || state;
-  }
-  if (!state.toolSelected) fail('NEEDS_USER', 'tool_missing');
-}
-
 async function typeAndSend(tabId, text, expiresAt) {
   const inserted = await page(tabId, 'insertPrompt', {text});
   if (!inserted?.ok) fail('NEEDS_USER', inserted?.reason || 'composer_mismatch');
@@ -144,7 +126,6 @@ async function submit(command) {
     await sleep(200);
   }
   await waitLoaded(tab.id);
-  await keepMinimized(tab.windowId);
   await verifyTab(command.tabId);
   const ready = await waitFor(tab.id, p => p.composer, 30000);
   if (!ready) fail('NEEDS_USER', 'composer_missing');
@@ -160,7 +141,8 @@ async function submit(command) {
     }
     if (!switched) fail('NEEDS_USER', 'mode_switch_missing');
   }
-  await selectImageTool(tab.id);
+  // 不再選「製作圖像」工具：2026-10-20 起 ChatGPT 的「+」選單已沒有這個項目（使用者確認），
+  // 對話模式直接用 prompt 就會產圖；只回文字時由 runner 補送一次固定文字
   const images = command.images || [];
   if (images.length) {
     const before = await page(tab.id, 'probe');
@@ -177,7 +159,6 @@ async function submit(command) {
 
 async function followUp(command) {
   const {tab} = await verifyTab(command.tabId);
-  await selectImageTool(tab.id);
   const turnCount = await typeAndSend(tab.id, command.text, command.expiresAt);
   return {turnCount};
 }

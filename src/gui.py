@@ -14,7 +14,7 @@ import chrome
 from jobs import QueueRow, build_jobs
 from logger import PROJECT_ROOT, _write_log
 from profiles import (ROW_COUNT, Profile, delete_profile, get_last, list_profiles, load_profile,
-                      save_profile, set_last)
+                      normalize, save_profile, set_last)
 from runner import Runner
 from store import Store
 from texts import STATE_TEXT, STATUS_TEXT, needs_user_text, reason_text, row_error_text
@@ -68,10 +68,10 @@ class ToolApp:
 
     def _auto_open_chrome(self) -> str:
         result = chrome.ensure_chrome(self.bridge.connected(),
-                                      chrome.paired_extension_id(Path(PROJECT_ROOT) / "runtime"))
+                                      chrome.paired_extension_id(Path(PROJECT_ROOT) / "runtime"),
+                                      log=_write_log)
         if result == "launched":
             self.status_var.set("已自動開啟 Chrome，等待擴充功能連線…")
-            _write_log("chrome launched by tool")
         elif result == "not_found":
             self.status_var.set("找不到 Chrome，請自己打開 Chrome")
             _write_log("chrome not found", "WARN")
@@ -113,8 +113,10 @@ class ToolApp:
         b2 = ttk.Button(top, text="刪除", command=self._delete_profile)
         b2.pack(side="left", padx=(4, 0))
         self._lockable += [self.cmb_profile, b1, b2]
+        self._profile_widgets = [self.cmb_profile, b1, b2]  # 跑的期間（含暫停）都不能切換設定檔
         self.lbl_conn = ttk.Label(top, text="● 擴充功能未連線", foreground=STATUS_COLORS["error"], font=FS)
         self.lbl_conn.pack(side="right")
+        ttk.Button(top, text="需求格式說明", command=self._show_format_help).pack(side="left", padx=(12, 0))
 
         # 共用參考圖資料夾
         ref = ttk.Frame(root)
@@ -171,9 +173,11 @@ class ToolApp:
         self.limit_wait_var = tk.IntVar(value=60)
         self.timeout_var = tk.IntVar(value=10)
         self.followup_var = tk.StringVar()
-        specs = [("同時分頁", self.tabs_var, 1, 6), ("間隔最短(秒)", self.delay_min_var, 5, 3600),
-                 ("最長(秒)", self.delay_max_var, 5, 3600), ("上限等待(分)", self.limit_wait_var, 1, 1440),
-                 ("單張逾時(分)", self.timeout_var, 2, 120)]
+        # 不設實際上限（使用者要求）；數字框的 to 只是上下箭頭的範圍，也可以直接打字
+        big = 10 ** 6
+        specs = [("同時分頁", self.tabs_var, 1, big), ("間隔最短(秒)", self.delay_min_var, 0, big),
+                 ("最長(秒)", self.delay_max_var, 0, big), ("上限等待(分)", self.limit_wait_var, 1, big),
+                 ("單張逾時(分)", self.timeout_var, 1, big)]
         # 數字一行、補送文字一行，窄螢幕才不會被切掉
         line1, line2 = ttk.Frame(rf), ttk.Frame(rf)
         line1.pack(fill="x")
@@ -239,6 +243,39 @@ class ToolApp:
         for var in self._all_vars():
             var.trace_add("write", lambda *_: self._schedule_save())
 
+    def _show_format_help(self):
+        existing = getattr(self, "_format_help_window", None)
+        if existing is not None and existing.winfo_exists():
+            existing.deiconify()
+            existing.lift()
+            existing.focus_set()
+            return
+        try:
+            readme = (Path(PROJECT_ROOT) / "README.md").read_text(encoding="utf-8-sig")
+            heading = "## 生圖需求 MD 格式"
+            content = readme.split(heading, 1)[1].split("\n## ", 1)[0].strip()
+        except (OSError, UnicodeError, IndexError):
+            messagebox.showerror("無法開啟說明", "找不到需求格式說明，請確認程式資料夾內的 README.md 完整。", parent=self.root)
+            return
+        window = tk.Toplevel(self.root)
+        self._format_help_window = window
+        window.title("生圖需求 MD 格式說明")
+        window.transient(self.root)
+        width = min(900, self.root.winfo_screenwidth() - 60)
+        height = min(720, self.root.winfo_screenheight() - 100)
+        window.geometry(f"{width}x{height}")
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(window, text="需求檔格式與範本（可選取文字後按 Ctrl+C 複製）", font=FB).grid(
+            row=0, column=0, sticky="w", padx=12, pady=10)
+        text = scrolledtext.ScrolledText(window, wrap="word", font=FS, padx=12, pady=8)
+        text.grid(row=1, column=0, sticky="nsew", padx=12)
+        text.insert("1.0", content)
+        text.configure(state="disabled")
+        ttk.Button(window, text="關閉", command=window.destroy).grid(row=2, column=0, pady=10)
+        window.bind("<Escape>", lambda event: window.destroy())
+        text.focus_set()
+
     def _all_vars(self):
         out = [self.shared_ref_var, self.tabs_var, self.delay_min_var, self.delay_max_var,
                self.limit_wait_var, self.timeout_var, self.followup_var]
@@ -299,7 +336,7 @@ class ToolApp:
         p.rows = [QueueRow(enabled=v["enabled"].get(), md_path=v["md_path"].get().strip(),
                            out_dir=v["out_dir"].get().strip(), ref_dir=v["ref_dir"].get().strip())
                   for v in self.rows]
-        return p
+        return normalize(p)  # 手打 0 或負數時，跟讀設定檔用同一套檢查
 
     def _schedule_save(self):
         if self._loading or not self.profile_name:
@@ -439,7 +476,9 @@ class ToolApp:
         if not self.runner:
             return
         if self._paused:
-            self.runner.resume()
+            self._flush_save()
+            self.runner.resume(self._ui_to_profile())  # 暫停期間改的設定一起套用
+            self._set_settings_editable(False)
         else:
             self.runner.pause()
 
@@ -447,6 +486,10 @@ class ToolApp:
         if self.runner:
             self.runner.stop()
             self.btn_stop.config(state="disabled")
+            self.btn_pause.config(state="disabled")
+            self._set_settings_editable(True)  # 改的值用在下一輪
+            # runner 可能正卡在送出（上傳＋貼字最多數十秒），要等它回來才會發 stopping；先自己顯示，不然看起來像當掉
+            self._set_status("停止中：等手上正在產的圖跑完（約 1～3 分鐘），不會再送新的圖")
 
     def _resume_limit(self):
         if self.runner:
@@ -465,6 +508,16 @@ class ToolApp:
         self.btn_stop.config(state="normal" if running else "disabled")
         self.btn_resume_limit.config(state="disabled")
 
+    def _set_settings_editable(self, editable):
+        """暫停／停止中開放改設定（節奏、補送文字、佇列）；設定檔切換仍鎖住。"""
+        for w in self._lockable:
+            if w in self._profile_widgets:
+                continue
+            try:
+                w.configure(state="normal" if editable else "disabled")
+            except tk.TclError:
+                pass
+
     def _set_status(self, text, kind="neutral"):
         self.status_var.set(text)
         self.lbl_status.config(fg=STATUS_COLORS[kind])
@@ -476,16 +529,20 @@ class ToolApp:
         elif code == "needs_user":
             self._paused = True
             self.btn_pause.config(text="繼續")
+            self._set_settings_editable(True)
             self._set_status("需要你處理：" + needs_user_text(extra) + "　→ 處理好後按「繼續」", "error")
         elif code == "paused":
             self._paused = True
             self.btn_pause.config(text="繼續")
+            self._set_settings_editable(True)
             self._set_status(STATE_TEXT[code])
         elif code == "running":
             self._paused = False
             self.btn_pause.config(text="暫停")
+            self._set_settings_editable(False)
             self._set_status(STATE_TEXT[code], "ok")
         elif code == "stopping":
+            self._set_settings_editable(True)
             self._set_status(STATE_TEXT[code])
         elif code == "finished":
             self._set_running_ui(False)

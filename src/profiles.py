@@ -28,12 +28,13 @@ class Profile:
     followup_text: str = "請直接生成圖片，不要提問。"
 
 
-def _clamp(p: Profile) -> Profile:
-    p.tabs = min(6, max(1, int(p.tabs)))
-    p.delay_min = max(5, int(p.delay_min))
+def normalize(p: Profile) -> Profile:
+    # 只擋不合理的值，不設上限：分頁數、間隔多短由使用者自己決定（使用者要求）
+    p.tabs = max(1, int(p.tabs))
+    p.delay_min = max(0, int(p.delay_min))
     p.delay_max = max(p.delay_min, int(p.delay_max))
     p.limit_wait_min = max(1, int(p.limit_wait_min))
-    p.job_timeout_min = max(2, int(p.job_timeout_min))
+    p.job_timeout_min = max(1, int(p.job_timeout_min))
     return p
 
 
@@ -62,7 +63,7 @@ def load_profile(directory, name: str) -> Profile:
         for raw in data.get("rows", [])[:ROW_COUNT]:
             rows.append(QueueRow(**{k: v for k, v in raw.items() if k in row_keys}))
         p.rows = rows + [QueueRow() for _ in range(ROW_COUNT - len(rows))]
-        return _clamp(p)
+        return normalize(p)
     except (OSError, ValueError, TypeError, AttributeError):
         return Profile()
 
