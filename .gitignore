@@ -12,3 +12,4 @@ profiles/
 extension/local-config.json
 .superpowers/
 test_run/out/
+native/com.cth.gpt_image_producer.json

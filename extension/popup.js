@@ -31,5 +31,18 @@ async function probe() {
   status.textContent = report.message;
   details.value = JSON.stringify(report, null, 2);
 }
+// Native Messaging host (install_native_host.ps1) opens the desktop window; it never starts a task.
+const openStatus = document.getElementById('openStatus');
+document.getElementById('open').addEventListener('click', async () => {
+  openStatus.textContent = '正在開啟…';
+  try {
+    const reply = await chrome.runtime.sendNativeMessage('com.cth.gpt_image_producer', {action: 'open'});
+    openStatus.textContent = reply?.ok
+      ? (reply.result === 'focused' ? '工具視窗已經開著，已切到前面。' : '已開啟工具視窗。')
+      : '開啟失敗，請直接雙擊啟動器。';
+  } catch {
+    openStatus.textContent = '尚未安裝開啟功能：請執行一次 install_native_host.ps1，或直接雙擊啟動器。';
+  }
+});
 document.getElementById('connect').addEventListener('click', probe);
 probe();

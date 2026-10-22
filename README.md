@@ -24,9 +24,15 @@
 4. 按「載入未封裝項目」，選這個專案裡的 `extension` 資料夾
 5. 回到工具視窗，右上角變成綠色「● 擴充功能已連線」就完成了（最多等 30 秒；也可以點 Chrome 工具列的擴充功能圖示按「立即連接」）
 
+6. （選用）在專案資料夾執行一次 `powershell -ExecutionPolicy Bypass -File install_native_host.ps1`，之後就能從 Chrome 擴充功能的彈出視窗按「開啟 GPT 圖片產生器」直接打開工具視窗
+
+**開啟工具的兩種方式**：① 雙擊 `GPT圖片產生器啟動器.vbs`；② 按 Chrome 工具列擴充功能圖示 →「開啟 GPT 圖片產生器」（要先做上面第 6 步；視窗已開著會切到前面）。
+
+> `nativeMessaging` 權限用途：讓擴充功能呼叫本機的 `src/native_host.py`，該程式**只接受「開啟視窗」一種指令**，不能啟動任務，且只允許本擴充功能的 ID 呼叫。安裝只寫目前使用者的登錄檔（HKCU，不需管理員）。要移除：執行 `uninstall_native_host.ps1`。
+
 **之後每次**
 
-1. 雙擊 `GPT圖片產生器啟動器.vbs`（Chrome 沒開的話工具會自動幫你開；ChatGPT 要是登入狀態）
+1. 雙擊 `GPT圖片產生器啟動器.vbs`，或用擴充功能的開啟按鈕（Chrome 沒開的話工具會自動幫你開；ChatGPT 要是登入狀態）
 2. 等右上角變綠色「● 擴充功能已連線」；沒變綠也可以直接按開始，工具會等連上（最多 45 秒）再自動開始
 3. 在佇列表格選好 MD 檔與輸出資料夾、共用參考圖資料夾
 4. 按「▶ 開始」（會先自動掃描再開始）。只想先看會跑哪些圖、哪些會略過，可以先按「掃描」預覽，不花額度
@@ -116,3 +122,4 @@ runtime/
 profiles/
 extension/local-config.json
 test_run/out/
+native/com.cth.gpt_image_producer.json
