@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 
 from mdspec import FIELD_DONE, SpecError, md_skip_reason, parse_spec
-from image_layout import load_layout, output_dir, base_image
 
 READY = "ready"
 SKIPPED = "skipped"
@@ -17,7 +16,7 @@ FAILED = "failed"
 
 JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_tag", "done_field_missing")
 _BAD_TAG = re.compile(r'[\\/:*?"<>|]')
-ROW_ERRORS = ("md_missing", "md_unreadable", "duplicate_tag", "out_missing", "ref_missing", "layout_invalid")
+ROW_ERRORS = ("md_missing", "md_unreadable", "duplicate_tag", "out_missing", "ref_missing")
 REF_EXTS = (".png", ".jpg", ".webp")
 
 
@@ -78,12 +77,6 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
     out = Path(row.out_dir) if row.out_dir else None
     if out is None or not out.is_dir():
         return [], "out_missing"
-    try:
-        layout = load_layout(out)
-        destinations = {s.tag: output_dir(out, s.tag, layout) for s in sections}
-        bases = {s.base: base_image(out, s.base, layout) for s in sections if s.base}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return [], "layout_invalid"
     ref_raw = row.ref_dir or shared_ref_dir
     ref = Path(ref_raw) if ref_raw else None
     needs_ref = any(s.cast and md_skip_reason(s) is None for s in sections)
@@ -93,7 +86,7 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
     tags = {s.tag for s in sections}
     jobs = []
     for s in sections:
-        job = Job(row_index=index, md_path=md, out_dir=destinations[s.tag], tag=s.tag, prompt=s.prompt)
+        job = Job(row_index=index, md_path=md, out_dir=out, tag=s.tag, prompt=s.prompt)
         jobs.append(job)
         reason = md_skip_reason(s)
         if reason:
@@ -110,8 +103,8 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
             if s.base not in tags:
                 job.status, job.reason = FAILED, "base_unknown"
                 continue
-            base_file = bases.get(s.base)
-            if base_file is None:
+            base_file = out / f"{s.base}.png"
+            if not base_file.is_file():
                 job.status, job.reason = SKIPPED, "base_missing"
                 continue
             job.images.append(base_file)

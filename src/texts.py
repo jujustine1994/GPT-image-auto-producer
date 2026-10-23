@@ -30,7 +30,6 @@ REASON_TEXT = {
 }
 
 ROW_ERROR_TEXT = {
-    "layout_invalid": "圖片路徑對照無效、缺少tag或底圖重名，請檢查image-layout.json",
     "md_missing": "找不到 MD 檔",
     "md_unreadable": "MD 檔讀不出來（請確認是 UTF-8）",
     "duplicate_tag": "MD 裡有重複的 tag，整份不跑",

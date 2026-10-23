@@ -123,9 +123,3 @@ profiles/
 extension/local-config.json
 test_run/out/
 native/com.cth.gpt_image_producer.json
-
-## 可選的圖片分類路徑
-
-輸出資料夾根目錄若有`image-layout.json`（`{"version":1,"paths":{"完整tag":"相對子資料夾"}}`），佇列會依tag存入指定子資料夾。沒有設定時維持平面輸出。路徑必須留在所選輸出根目錄內；缺tag、越界或底圖重名時整列停止並提示，不自動猜位置。
-
-啟用分類的專案，底圖從對照指定的資料夾找同tag的PNG／JPG／JPEG／WebP，找到多個同tag檔案會停止。輸出仍為PNG，所需子資料夾在存檔時建立；已處理與待審規則不變。設定檔由各專案維護，不把某個遊戲的章節或成人分類寫死在本工具。

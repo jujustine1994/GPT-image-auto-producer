@@ -22,5 +22,4 @@ def save_png(data: bytes, dest: Path) -> None:
         buf = io.BytesIO()
         img.save(buf, "PNG")
         data = buf.getvalue()
-    Path(dest).parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(Path(dest), data)
