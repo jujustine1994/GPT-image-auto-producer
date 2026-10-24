@@ -7,9 +7,6 @@
 \*  ================================  */
 ```
 
-規則檔: windows-tool.md
-類型: Windows 工具
-
 # GPT 圖片產生器（GPT Image Auto Producer）
 
 讀取生圖需求 MD，自動在你日常使用的 Chrome 裡開 ChatGPT 新對話、附上人物參考圖、貼上 prompt、等圖、存成 `<tag>.png`，並把 MD 的「已處理」改成 `true`。可以一次排 10 份 MD，撞到額度上限會自己等、時間到再接著跑。
@@ -109,17 +106,6 @@
 - 語言：Python 3.13（tkinter）、JavaScript（Chrome MV3 擴充功能）
 - 框架 / 套件：Pillow；測試用 pytest
 
-## .gitignore 必含項目
+## 開發維護入口
 
-venv/
-__pycache__/
-*.pyc
-.env
-*.log
-logs/
-cache/
-runtime/
-profiles/
-extension/local-config.json
-test_run/out/
-native/com.cth.gpt_image_producer.json
+AI 初始化、任務導航、修改界線及驗證要求見 [AGENTS.md](AGENTS.md)。架構與待辦維持既有位置，依任務查閱。本機設定、金鑰與執行資料的排除項目以 [.gitignore](.gitignore) 為準。
