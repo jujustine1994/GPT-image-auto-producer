@@ -616,10 +616,15 @@ class ToolApp:
         self._r18_settings_window = window
         window.title("設定")
         window.transient(self.root)
-        window.resizable(False, False)
+
+        # --- 底部按鈕列與分隔線（先以 side='bottom' pack，確保任何高度下按鈕永遠可見且不被擠壓）---
+        btn_bar = ttk.Frame(window, padding=(12, 8, 12, 12))
+        btn_bar.pack(side="bottom", fill="x")
+        sep = ttk.Separator(window, orient="horizontal")
+        sep.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
 
         nb = ttk.Notebook(window, style="Settings.TNotebook")
-        nb.pack(fill="both", expand=True, padx=12, pady=(12, 6))
+        nb.pack(side="top", fill="both", expand=True, padx=12, pady=(12, 6))
 
         # --- Tab 1: 模型前綴 Prompt ---
         tab_prefix = ttk.Frame(nb, padding=12)
@@ -724,11 +729,6 @@ class ToolApp:
         if initial_tab == "r18":
             nb.select(1)
 
-        # --- 分隔線與底部按鈕列 ---
-        ttk.Separator(window, orient="horizontal").pack(fill="x", padx=12, pady=(6, 2))
-        btn_bar = ttk.Frame(window, padding=(12, 6, 12, 12))
-        btn_bar.pack(fill="x")
-
         def _reset_defaults():
             limit_var.set(Profile().r18_retry_limit)
             text_var.set(Profile().r18_retry_text)
@@ -751,14 +751,46 @@ class ToolApp:
             self.prompt_prefix_gpt_var.set(prefix_texts["gpt"].get("1.0", "end").strip())
             self.prompt_prefix_grok_var.set(prefix_texts["grok"].get("1.0", "end").strip())
             self.prompt_prefix_gemini_var.set(prefix_texts["gemini"].get("1.0", "end").strip())
-            self._schedule_save()
+            self._flush_save()  # 立即寫入設定檔，不延遲
+            self._set_status("設定已儲存至專案設定檔。")
+            _write_log("settings saved to profile")
             window.destroy()
 
-        ttk.Button(btn_bar, text="恢復預設值", command=_reset_defaults).pack(side="left")
-        ttk.Button(btn_bar, text="取消", command=window.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(btn_bar, text="確定", command=_save_and_close).pack(side="right")
+        def _has_changes():
+            try:
+                if int(limit_var.get()) != self.r18_retry_limit_var.get():
+                    return True
+            except (tk.TclError, ValueError):
+                pass
+            if text_var.get().strip() != self.r18_retry_text_var.get().strip():
+                return True
+            if txt_keywords.get("1.0", "end").strip() != self.r18_keywords_var.get().strip():
+                return True
+            if prefix_texts["gpt"].get("1.0", "end").strip() != self.prompt_prefix_gpt_var.get().strip():
+                return True
+            if prefix_texts["grok"].get("1.0", "end").strip() != self.prompt_prefix_grok_var.get().strip():
+                return True
+            if prefix_texts["gemini"].get("1.0", "end").strip() != self.prompt_prefix_gemini_var.get().strip():
+                return True
+            return False
 
-        window.bind("<Escape>", lambda event: window.destroy())
+        def _on_cancel():
+            if _has_changes():
+                ans = messagebox.askyesnocancel("尚未儲存", "設定內容已修改，是否要儲存變更？", parent=window)
+                if ans is True:
+                    _save_and_close()
+                elif ans is False:
+                    window.destroy()
+            else:
+                window.destroy()
+
+        ttk.Button(btn_bar, text="恢復預設值", command=_reset_defaults).pack(side="left")
+        ttk.Button(btn_bar, text="取消", command=_on_cancel).pack(side="right", padx=(8, 0))
+        btn_save = ttk.Button(btn_bar, text="儲存設定", command=_save_and_close)
+        btn_save.pack(side="right")
+
+        window.protocol("WM_DELETE_WINDOW", _on_cancel)
+        window.bind("<Escape>", lambda event: _on_cancel())
         window.update_idletasks()
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
