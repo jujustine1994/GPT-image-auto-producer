@@ -1,0 +1,268 @@
+from pathlib import Path
+from datetime import datetime, timedelta
+import tkinter as tk
+
+import pytest
+
+import gui
+
+
+class ConnectedBridge:
+    def connected(self, **kwargs):
+        return True
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    root = tk.Tk()
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch, tk_root):
+    monkeypatch.setattr(gui, "PROFILES_DIR", tmp_path / "profiles")
+    monkeypatch.setattr(gui, "STATE_DB", tmp_path / "state.db")
+    monkeypatch.setattr(gui, "RUNTIME_DIR", tmp_path / "runtime")  # 金鑰檔不寫進專案
+    monkeypatch.setattr(gui.ToolApp, "_auto_open_chrome", lambda self: None)
+    root = tk.Toplevel(tk_root)
+    root.withdraw()
+    tool = gui.ToolApp(root, ConnectedBridge())
+    out = tmp_path / "out"
+    out.mkdir()
+    md = tmp_path / "test.md"
+    md.write_text("### test\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\nA tree\n```\n", encoding="utf-8")
+    tool.rows[0]["md_path"].set(str(md))
+    tool.rows[0]["out_dir"].set(str(out))
+    yield tool
+    # 不呼叫使用者的關閉確認，也不留下排程 callback。
+    for callback in root.tk.call("after", "info"):
+        root.after_cancel(callback)
+    tool.store.close()
+    root.destroy()
+
+
+def test_reservation_does_not_start_early_and_can_be_cancelled(app):
+    app.start_mode_var.set("倒數開始")
+    app.start_delay_var.set("60")
+    app._request_start()
+    assert app.runner is None
+    assert app._scheduled_at > datetime.now() + timedelta(minutes=59)
+    assert str(app.cmb_mode["state"]) == "disabled"
+    assert str(app.btn_cancel_schedule["state"]) == "normal"
+    app._cancel_schedule()
+    assert app._scheduled_at is None
+    assert app._schedule_after is None
+    assert str(app.btn_start["state"]) == "normal"
+    assert str(app.cmb_mode["state"]) == "readonly"
+    app._check_schedule()
+    assert app.runner is None
+
+
+def test_due_reservation_starts_once_instead_of_rescheduling(app, monkeypatch):
+    class IdleRunner:
+        def __init__(self, *args, **kwargs):
+            self.starts = 0
+
+        def start(self):
+            self.starts += 1
+
+    monkeypatch.setattr(gui, "Runner", IdleRunner)
+    app.start_mode_var.set("指定時間")
+    app.start_clock_var.set("0300")
+    app._request_start()
+    assert app._scheduled_at is not None
+    app._scheduled_at = datetime.now() - timedelta(seconds=1)
+    app._check_schedule()
+    assert app._scheduled_at is None
+    assert app.runner.starts == 1
+    app._check_schedule()
+    assert app.runner.starts == 1
+    assert str(app.cmb_start_mode["state"]) == "disabled"
+
+
+def test_invalid_time_does_not_arm_reservation(app, monkeypatch):
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: None)
+    app.start_mode_var.set("指定時間")
+    app.start_clock_var.set("25:00")
+    app._request_start()
+    assert app._scheduled_at is None
+    assert app.runner is None
+    assert str(app.btn_start["state"]) == "normal"
+
+
+def test_grok_cannot_arm_reservation(app):
+    app.mode_var.set("Grok mode")
+    app.start_mode_var.set("倒數開始")
+    app._request_start()
+    assert app._scheduled_at is None
+    assert app.runner is None
+    assert str(app.btn_start["state"]) == "disabled"
+
+
+def test_gemini_cannot_arm_reservation(app):
+    app.mode_var.set("Gemini mode")
+    app.start_mode_var.set("倒數開始")
+    app._request_start()
+    assert app._scheduled_at is None
+    assert app.runner is None
+    assert str(app.btn_start["state"]) == "disabled"
+
+
+def test_due_reservation_rescans_md_before_starting(app, monkeypatch):
+    from pathlib import Path
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args, **kwargs: None)
+    app.start_mode_var.set("倒數開始")
+    app._request_start()
+    md = Path(app.rows[0]["md_path"].get())
+    md.write_text(md.read_text(encoding="utf-8").replace("已處理：", "已處理：true"), encoding="utf-8")
+    app._scheduled_at = datetime.now() - timedelta(seconds=1)
+    app._check_schedule()
+    assert app._scheduled_at is None
+    assert app.runner is None
+    assert str(app.btn_start["state"]) == "normal"
+
+
+def test_declining_close_keeps_reservation(app, monkeypatch):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args, **kwargs: False)
+    app.start_mode_var.set("倒數開始")
+    app._request_start()
+    target = app._scheduled_at
+    app._on_close()
+    assert app._scheduled_at == target
+    assert app.root.winfo_exists()
+
+
+# ---- 狀態清單勾選（共用上面的 GUI fixture；Tk 只能建一個 root，所以放同一檔）----
+
+
+def three_sections(app):
+    md = Path(app.rows[0]["md_path"].get())
+    md.write_text("".join(f"### {t}\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\np {t}\n```\n\n" for t in "abc"),
+                  encoding="utf-8")
+    app._scan()
+
+
+def marks(app):
+    return [app.tree.set(k, "run") for k in app.tree.get_children()]
+
+
+def test_start_from_n_unchecks_earlier_and_select_all_restores(app):
+    three_sections(app)
+    assert [app.tree.set(k, "no") for k in app.tree.get_children()] == ["1", "2", "3"]
+    app.start_from_var.set(3)
+    app._select_from()
+    assert marks(app) == ["☐", "☐", "☑"]
+    assert [j.status for j in app._jobs] == ["skipped", "skipped", "ready"]
+    app._scan()  # 重新掃描保留勾選
+    assert marks(app) == ["☐", "☐", "☑"]
+    app._select_all()
+    assert marks(app) == ["☑", "☑", "☑"]
+
+
+def test_start_passes_unchecked_keys_to_runner(app, monkeypatch):
+    captured = {}
+
+    class IdleRunner:
+        def __init__(self, *args, excluded=(), **kwargs):
+            captured["excluded"] = set(excluded)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(gui, "Runner", IdleRunner)
+    three_sections(app)
+    app.start_from_var.set(2)
+    app._select_from()
+    app._start()
+    assert captured["excluded"] == {app._jobs[0].key}
+
+
+def test_selection_locked_while_running(app):
+    three_sections(app)
+    app.runner = object()
+    app._paused = False
+    assert not app._selection_editable()
+    app._paused = True
+    assert app._selection_editable()
+    app.runner = None
+
+
+# ---- 生圖方式分頁與 Wiro ----
+
+def test_engine_tab_and_wiro_settings_saved_in_profile(app):
+    app.nb.select(1)
+    app.wiro_model_var.set("bytedance/seedream-v5-pro")
+    app._set_wiro_param("bytedance/seedream-v5-pro", "resolution", "2k")
+    p = app._ui_to_profile()
+    assert p.engine == "wiro" and p.wiro_model == "bytedance/seedream-v5-pro"
+    assert p.wiro_params["bytedance/seedream-v5-pro"]["resolution"] == "2k"
+    app._profile_to_ui(p)
+    assert app._engine() == "wiro"
+    labels = [w.get() for w in app._wiro_param_widgets if hasattr(w, "get")]
+    assert "2k" in labels
+
+
+def test_wiro_start_requires_key(app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: shown.append(a))
+    app.nb.select(1)
+    app.wiro_key_var.set("")
+    app._start()
+    assert app.runner is None and shown
+
+
+def test_wiro_start_uses_wiro_runner_and_locks_other_tab(app, monkeypatch):
+    captured = {}
+
+    class IdleWiro:
+        def __init__(self, p, client, *args, excluded=(), max_jobs=0, **kwargs):
+            captured.update(model=client.model, params=client.params, max_jobs=max_jobs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(gui, "WiroRunner", IdleWiro)
+    app.nb.select(1)
+    app.wiro_key_var.set("K")
+    app.wiro_model_var.set("bytedance/seedream-v4")
+    app.max_jobs_var.set(5)
+    app._start()
+    assert captured == {"model": "bytedance/seedream-v4",
+                        "params": {"size": "2048x2048", "watermark": "false", "maxImages": "1"}, "max_jobs": 5}
+    assert str(app.nb.tab(0, "state")) == "disabled"
+    app._set_running_ui(False)
+    app.runner = None
+    assert str(app.nb.tab(0, "state")) == "normal"
+
+
+def test_web_start_passes_max_jobs(app, monkeypatch):
+    captured = {}
+
+    class IdleRunner:
+        def __init__(self, *args, excluded=(), max_jobs=0, **kwargs):
+            captured["max_jobs"] = max_jobs
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(gui, "Runner", IdleRunner)
+    app.nb.select(0)
+    app.max_jobs_var.set(3)
+    app._start()
+    assert captured["max_jobs"] == 3
+
+
+def test_r18_settings_dialog_opens(app):
+    app.r18_retry_limit_var.set(2)
+    app.r18_retry_text_var.set("自訂被拒重試")
+    app.r18_keywords_var.set("自訂詞1, 自訂詞2")
+    app.prompt_prefix_gpt_var.set("GPT前綴")
+    app.prompt_prefix_grok_var.set("Grok前綴")
+    app.prompt_prefix_gemini_var.set("Gemini前綴")
+    app._show_settings_dialog()
+    dlg = app._settings_window
+    assert dlg.winfo_exists()
+    assert dlg.title() == "設定"
+    dlg.destroy()

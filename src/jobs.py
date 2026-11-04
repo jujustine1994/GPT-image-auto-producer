@@ -3,7 +3,7 @@
 📖 設計說明：docs/superpowers/specs/2026-10-19-gpt-image-auto-producer-design.md §4、§5
 """
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import re
@@ -13,8 +13,9 @@ from mdspec import FIELD_DONE, SpecError, md_skip_reason, parse_spec
 READY = "ready"
 SKIPPED = "skipped"
 FAILED = "failed"
+UNCHECKED = "unchecked"  # 狀態清單取消勾選
 
-JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_tag", "done_field_missing")
+JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_tag", "done_field_missing", "unchecked")
 _BAD_TAG = re.compile(r'[\\/:*?"<>|]')
 ROW_ERRORS = ("md_missing", "md_unreadable", "duplicate_tag", "out_missing", "ref_missing")
 REF_EXTS = (".png", ".jpg", ".webp")
@@ -116,6 +117,23 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
                 break
             job.images.append(path)
     return jobs, None
+
+
+def is_selectable(job) -> bool:
+    """狀態清單能勾選的段落：待跑的，或被取消勾選的。"""
+    return job.status == READY or job.reason == UNCHECKED
+
+
+def apply_selection(jobs: list[Job], excluded) -> list[Job]:
+    """套用狀態清單的勾選：取消勾選的待跑段落改成跳過，重新勾選就恢復待跑。不寫 MD、不存設定檔。"""
+    result = []
+    for j in jobs:
+        if j.status == READY and j.key in excluded:
+            j = replace(j, status=SKIPPED, reason=UNCHECKED)
+        elif j.reason == UNCHECKED and j.key not in excluded:
+            j = replace(j, status=READY, reason=None)
+        result.append(j)
+    return result
 
 
 def build_jobs(rows: list[QueueRow], shared_ref_dir: str) -> tuple[list[Job], list[str]]:

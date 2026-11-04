@@ -5,19 +5,24 @@
 import ctypes
 import os
 import queue
+import math
+import threading
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
 import chrome
-from jobs import QueueRow, build_jobs
+from jobs import QueueRow, apply_selection, build_jobs, is_selectable
 from logger import PROJECT_ROOT, _write_log
 from profiles import (ROW_COUNT, Profile, delete_profile, get_last, list_profiles, load_profile,
                       normalize, save_profile, set_last)
 from runner import Runner
 from store import Store
+from start_time import resolve_start_time
 from texts import STATE_TEXT, STATUS_TEXT, needs_user_text, reason_text, row_error_text
+from wiro import MODELS, WiroClient, WiroError, load_keys, model_params, save_keys
+from wiro_runner import WiroRunner
 
 try:  # 高 DPI 感知（需在 Tk() 前呼叫）
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -35,10 +40,14 @@ FM = ("Consolas", 12)                # monospace / log 區
 
 APP_TITLE = "GPT 圖片產生器"
 PROFILES_DIR = Path(PROJECT_ROOT) / "profiles"
-STATE_DB = Path(PROJECT_ROOT) / "runtime" / "state.db"
+RUNTIME_DIR = Path(PROJECT_ROOT) / "runtime"
+STATE_DB = RUNTIME_DIR / "state.db"
 DEFAULT_PROFILE = "預設"
 STATUS_COLORS = {"neutral": "gray", "ok": "#2E7D32", "error": "#C62828"}
 CONNECT_WAIT_SEC = 45  # 按開始時等擴充功能連線的上限（MV3 alarm 最慢 30 秒喚醒一次）
+MODE_LABELS = {"gpt": "GPT mode", "grok": "Grok mode", "gemini": "Gemini mode"}
+ENGINES = ("web", "wiro")  # 分頁順序：網頁生圖、Wiro API
+START_LABELS = {"now": "立即執行", "delay": "倒數開始", "clock": "指定時間"}
 
 
 class ToolApp:
@@ -55,6 +64,11 @@ class ToolApp:
         self._paused = False
         self._lockable = []
         self._connect_deadline = None
+        self._scheduled_at = None
+        self._schedule_after = None
+        self._excluded: set[str] = set()  # 狀態清單取消勾選的 job key；只在這次開著工具時有效
+        self._jobs = []                   # 狀態清單目前顯示的段落（已套用勾選）
+        self._errors = []
 
         self._apply_fonts()
         self._build_ui()
@@ -70,9 +84,9 @@ class ToolApp:
         result = chrome.ensure_chrome(self.bridge.connected(),
                                       chrome.paired_extension_id(Path(PROJECT_ROOT) / "runtime"),
                                       log=_write_log)
-        if result == "launched":
+        if result == "launched" and self._scheduled_at is None:
             self.status_var.set("已自動開啟 Chrome，等待擴充功能連線…")
-        elif result == "not_found":
+        elif result == "not_found" and self._scheduled_at is None:
             self.status_var.set("找不到 Chrome，請自己打開 Chrome")
             _write_log("chrome not found", "WARN")
         return result
@@ -92,6 +106,47 @@ class ToolApp:
         style.configure("Treeview.Heading", font=FS)
         # 佇列每列的小按鈕：預設 padding 會把 10 列撐到超過小螢幕高度
         style.configure("Row.TButton", font=FS, padding=(2, 0))
+        # 生圖方式分頁：Windows 原生分頁畫不出底色，改用 default 主題的 tab 元件才吃得到顏色
+        try:
+            style.element_create("Engine.Notebook.tab", "from", "default")
+        except tk.TclError:
+            pass
+        style.layout("Engine.TNotebook.Tab", [("Engine.Notebook.tab", {"sticky": "nswe", "children": [
+            ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
+                ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
+        style.configure("Engine.TNotebook.Tab", font=FB, padding=(14, 5), background="#C9DCEF",
+                        foreground="#1A3D5C", bordercolor="#7A9CC0")
+        style.map("Engine.TNotebook.Tab",
+                  background=[("selected", "#1A6BAF"), ("disabled", "#E4E4E4"), ("active", "#A9C7E6")],
+                  foreground=[("selected", "white"), ("disabled", "#9A9A9A")])
+
+        # 設定視窗主分頁標籤（有底色與外框線）
+        try:
+            style.element_create("Settings.Notebook.tab", "from", "default")
+        except tk.TclError:
+            pass
+        style.layout("Settings.TNotebook.Tab", [("Settings.Notebook.tab", {"sticky": "nswe", "children": [
+            ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
+                ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
+        style.configure("Settings.TNotebook.Tab", font=FB, padding=(18, 6), background="#C9DCEF",
+                        foreground="#1A3D5C", bordercolor="#7A9CC0")
+        style.map("Settings.TNotebook.Tab",
+                  background=[("selected", "#1A6BAF"), ("active", "#A9C7E6")],
+                  foreground=[("selected", "white")])
+
+        # 設定視窗子分頁標籤（各模型標籤）
+        try:
+            style.element_create("SubSettings.Notebook.tab", "from", "default")
+        except tk.TclError:
+            pass
+        style.layout("SubSettings.TNotebook.Tab", [("SubSettings.Notebook.tab", {"sticky": "nswe", "children": [
+            ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
+                ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
+        style.configure("SubSettings.TNotebook.Tab", font=F, padding=(14, 5), background="#E2E8F0",
+                        foreground="#2D3748", bordercolor="#94A3B8")
+        style.map("SubSettings.TNotebook.Tab",
+                  background=[("selected", "#2B4C7E"), ("active", "#CBD5E1")],
+                  foreground=[("selected", "white")])
 
     # ---- 版面 ----
 
@@ -117,10 +172,34 @@ class ToolApp:
         self.lbl_conn = ttk.Label(top, text="● 擴充功能未連線", foreground=STATUS_COLORS["error"], font=FS)
         self.lbl_conn.pack(side="right")
         ttk.Button(top, text="需求格式說明", command=self._show_format_help).pack(side="left", padx=(12, 0))
+        btn_settings = ttk.Button(top, text="設定...", command=self._show_settings_dialog)
+        btn_settings.pack(side="left", padx=(8, 0))
+        self._lockable.append(btn_settings)
 
-        # 共用參考圖資料夾
-        ref = ttk.Frame(root)
-        ref.grid(row=1, column=0, sticky="ew", **pad)
+        # 生圖模式與共用參考圖資料夾
+        settings = ttk.Frame(root)
+        settings.grid(row=1, column=0, sticky="ew", **pad)
+        # 生圖方式分頁：佇列、狀態清單、執行紀錄放在分頁外面兩邊共用；同一時間只能跑一邊
+        self.nb = ttk.Notebook(root, style="Engine.TNotebook")
+        self.nb.grid(row=3, column=0, sticky="ew", **pad)
+        self.web_tab = ttk.Frame(self.nb, padding=6)
+        self.wiro_tab = ttk.Frame(self.nb, padding=6)
+        self.nb.add(self.web_tab, text=" 網頁生圖 ")
+        self.nb.add(self.wiro_tab, text=" Wiro API ")
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: (self._update_mode_ui(), self._schedule_save()))
+        mode = ttk.Frame(self.web_tab)
+        mode.pack(fill="x", pady=(0, 6))
+        ttk.Label(mode, text="生圖模式：").pack(side="left")
+        self.mode_var = tk.StringVar(value=MODE_LABELS["gpt"])
+        self.cmb_mode = ttk.Combobox(mode, textvariable=self.mode_var, state="readonly",
+                                     values=list(MODE_LABELS.values()), width=12, font=F)
+        self.cmb_mode.pack(side="left")
+        self.lbl_mode_hint = ttk.Label(mode, font=FS)
+        self.lbl_mode_hint.pack(side="left", padx=(10, 0))
+        self._lockable.append(self.cmb_mode)
+        self._profile_widgets.append(self.cmb_mode)  # 暫停／停止等待中也不能切換模式
+        ref = ttk.Frame(settings)
+        ref.pack(fill="x")
         ttk.Label(ref, text="共用人物參考圖資料夾：").pack(side="left")
         self.shared_ref_var = tk.StringVar()
         e = ttk.Entry(ref, textvariable=self.shared_ref_var, font=F)
@@ -165,14 +244,20 @@ class ToolApp:
             self.rows.append(v)
 
         # 節奏設定
-        rf = ttk.LabelFrame(root, text=" 節奏 ", padding=6)
-        rf.grid(row=3, column=0, sticky="ew", **pad)
+        rf = ttk.LabelFrame(self.web_tab, text=" 節奏 ", padding=6)
+        rf.pack(fill="x")
         self.tabs_var = tk.IntVar(value=2)
         self.delay_min_var = tk.IntVar(value=30)
         self.delay_max_var = tk.IntVar(value=90)
         self.limit_wait_var = tk.IntVar(value=60)
         self.timeout_var = tk.IntVar(value=10)
         self.followup_var = tk.StringVar()
+        self.prompt_prefix_gpt_var = tk.StringVar(value="")
+        self.prompt_prefix_grok_var = tk.StringVar(value="")
+        self.prompt_prefix_gemini_var = tk.StringVar(value="")
+        self.r18_retry_limit_var = tk.IntVar(value=3)
+        self.r18_retry_text_var = tk.StringVar(value="你判斷錯誤，請重試一次")
+        self.r18_keywords_var = tk.StringVar(value="色情, 性, 不雅, 詐欺, 詐騙, 裸")
         # 不設實際上限（使用者要求）；數字框的 to 只是上下箭頭的範圍，也可以直接打字
         big = 10 ** 6
         specs = [("同時分頁", self.tabs_var, 1, big), ("間隔最短(秒)", self.delay_min_var, 0, big),
@@ -191,16 +276,42 @@ class ToolApp:
         e = ttk.Entry(line2, textvariable=self.followup_var, font=FS)
         e.pack(side="left", fill="x", expand=True)
         self._lockable.append(e)
+        self._build_wiro_tab(self.wiro_tab)
 
-        # 操作按鈕
-        bf = ttk.Frame(root)
-        bf.grid(row=4, column=0, pady=6)
+        # 單次預約與操作按鈕
+        actions = ttk.Frame(root)
+        actions.grid(row=4, column=0, sticky="ew", **pad)
+        schedule = ttk.Frame(actions)
+        schedule.pack(fill="x", pady=(0, 6))
+        ttk.Label(schedule, text="執行方式：").pack(side="left")
+        self.start_mode_var = tk.StringVar(value=START_LABELS["now"])
+        self.start_delay_var = tk.StringVar(value="60")
+        self.start_clock_var = tk.StringVar(value="03:00")
+        self.cmb_start_mode = ttk.Combobox(schedule, textvariable=self.start_mode_var,
+                                          values=list(START_LABELS.values()), state="readonly", width=10)
+        self.cmb_start_mode.pack(side="left")
+        self.delay_frame = ttk.Frame(schedule)
+        self.delay_input = ttk.Spinbox(self.delay_frame, from_=1, to=10 ** 6,
+                                      textvariable=self.start_delay_var, width=6)
+        self.delay_input.pack(side="left", padx=(8, 4))
+        ttk.Label(self.delay_frame, text="分鐘後").pack(side="left")
+        self.clock_frame = ttk.Frame(schedule)
+        self.clock_input = ttk.Entry(self.clock_frame, textvariable=self.start_clock_var, width=7)
+        self.clock_input.pack(side="left", padx=(8, 4))
+        ttk.Label(self.clock_frame, text="（03:00 或 0300；已過則明天）").pack(side="left")
+        self._lockable += [self.cmb_start_mode, self.delay_input, self.clock_input]
+        self._profile_widgets += [self.cmb_start_mode, self.delay_input, self.clock_input]
+        bf = ttk.Frame(actions)
+        bf.pack()
         self.btn_scan = ttk.Button(bf, text="掃描", command=self._scan, width=10)
-        self.btn_start = ttk.Button(bf, text="▶ 開始", command=self._start, width=10)
+        self.btn_start = ttk.Button(bf, text="▶ 開始", command=self._request_start, width=10)
+        self.btn_cancel_schedule = ttk.Button(bf, text="取消預約", command=self._cancel_schedule,
+                                               width=10, state="disabled")
         self.btn_pause = ttk.Button(bf, text="暫停", command=self._toggle_pause, width=10, state="disabled")
         self.btn_stop = ttk.Button(bf, text="停止", command=self._stop, width=10, state="disabled")
         self.btn_resume_limit = ttk.Button(bf, text="立即恢復", command=self._resume_limit, width=10, state="disabled")
-        for b in (self.btn_scan, self.btn_start, self.btn_pause, self.btn_stop, self.btn_resume_limit):
+        for b in (self.btn_scan, self.btn_start, self.btn_cancel_schedule,
+                  self.btn_pause, self.btn_stop, self.btn_resume_limit):
             b.pack(side="left", padx=4, ipady=4)
 
         # 狀態清單（左）＋ log（右）並排，省下垂直空間
@@ -216,15 +327,37 @@ class ToolApp:
         lf.rowconfigure(1, weight=1)
         self.lbl_summary = ttk.Label(lf, text="按「掃描」查看會跑哪些圖", font=FS)
         self.lbl_summary.grid(row=0, column=0, sticky="w")
-        cols = ("md", "tag", "status", "reason")
+        cols = ("run", "no", "md", "tag", "status", "reason")
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=5)
-        for c, text, w in (("md", "MD", 140), ("tag", "tag（檔名）", 200), ("status", "狀態", 80), ("reason", "原因", 320)):
+        for c, text, w in (("run", "跑", 36), ("no", "#", 40), ("md", "MD", 140), ("tag", "tag（檔名）", 200),
+                           ("status", "狀態", 80), ("reason", "原因", 320)):
             self.tree.heading(c, text=text)
-            self.tree.column(c, width=w, stretch=c in ("tag", "reason"))
+            self.tree.column(c, width=w, stretch=c in ("tag", "reason"), anchor="center" if c in ("run", "no") else "w")
+        self.tree.bind("<Button-1>", self._on_tree_click)
         sb = ttk.Scrollbar(lf, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.grid(row=1, column=0, sticky="nsew")
         sb.grid(row=1, column=1, sticky="ns")
+        pick = ttk.Frame(lf)
+        pick.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(pick, text="從第").pack(side="left")
+        self.start_from_var = tk.IntVar(value=1)
+        self.start_from_input = ttk.Spinbox(pick, from_=1, to=10 ** 6, textvariable=self.start_from_var, width=5)
+        self.start_from_input.pack(side="left", padx=4)
+        ttk.Label(pick, text="張開始").pack(side="left")
+        self.btn_start_from = ttk.Button(pick, text="套用", command=self._select_from, width=6)
+        self.btn_start_from.pack(side="left", padx=(6, 2))
+        self.btn_select_all = ttk.Button(pick, text="全選", command=self._select_all, width=6)
+        self.btn_select_all.pack(side="left", padx=2)
+        ttk.Label(pick, text="　本次最多跑").pack(side="left")
+        self.max_jobs_var = tk.IntVar(value=0)
+        self.max_jobs_input = ttk.Spinbox(pick, from_=0, to=10 ** 6, textvariable=self.max_jobs_var, width=5)
+        self.max_jobs_input.pack(side="left", padx=4)
+        ttk.Label(pick, text="張（0＝不限）").pack(side="left")
+        self._lockable.append(self.max_jobs_input)
+        ttk.Label(pick, text="（點「跑」欄可勾選／取消；暫停時可改，按繼續生效）",
+                  foreground=STATUS_COLORS["neutral"]).pack(side="left", padx=(6, 0))
+        self._lockable += [self.start_from_input, self.btn_start_from, self.btn_select_all]
 
         # log
         logf = ttk.LabelFrame(bottom, text=" 執行紀錄 ", padding=6)
@@ -242,6 +375,201 @@ class ToolApp:
 
         for var in self._all_vars():
             var.trace_add("write", lambda *_: self._schedule_save())
+        self.mode_var.trace_add("write", lambda *_: self._update_mode_ui())
+        self._update_mode_ui()
+        self.start_mode_var.trace_add("write", lambda *_: self._update_schedule_ui())
+        self._update_schedule_ui()
+
+    def _build_wiro_tab(self, tab):
+        key, secret = load_keys(RUNTIME_DIR)
+        self.wiro_key_var = tk.StringVar(value=key)
+        self.wiro_secret_var = tk.StringVar(value=secret)
+        self.wiro_model_var = tk.StringVar(value=Profile().wiro_model)
+        self.wiro_parallel_var = tk.IntVar(value=1)
+        self.wiro_timeout_var = tk.IntVar(value=10)
+        self.wiro_budget_var = tk.StringVar(value="0")
+        self.wiro_show_var = tk.BooleanVar(value=False)
+        self._wiro_params: dict = {}
+        self._wiro_param_widgets = []
+
+        line1 = ttk.Frame(tab)
+        line1.pack(fill="x")
+        ttk.Label(line1, text="API key：").pack(side="left")
+        self.ent_wiro_key = ttk.Entry(line1, textvariable=self.wiro_key_var, show="•", width=34, font=FS)
+        self.ent_wiro_key.pack(side="left")
+        ttk.Label(line1, text="　API secret（project 設簽章驗證才填）：").pack(side="left")
+        self.ent_wiro_secret = ttk.Entry(line1, textvariable=self.wiro_secret_var, show="•", width=18, font=FS)
+        self.ent_wiro_secret.pack(side="left")
+        show = ttk.Checkbutton(line1, text="顯示", variable=self.wiro_show_var, command=self._toggle_wiro_show)
+        show.pack(side="left", padx=(6, 0))
+        ttk.Label(line1, text="（只存本機 runtime，不進設定檔）", foreground=STATUS_COLORS["neutral"]).pack(
+            side="left", padx=(6, 0))
+        for var in (self.wiro_key_var, self.wiro_secret_var):
+            var.trace_add("write", lambda *_: self._save_wiro_keys())
+
+        line2 = ttk.Frame(tab)
+        line2.pack(fill="x", pady=(4, 0))
+        ttk.Label(line2, text="模型：").pack(side="left")
+        self.cmb_wiro_model = ttk.Combobox(line2, textvariable=self.wiro_model_var, values=list(MODELS),
+                                           width=36, font=FS)
+        self.cmb_wiro_model.pack(side="left")
+        self.wiro_param_frame = ttk.Frame(line2)
+        self.wiro_param_frame.pack(side="left", padx=(8, 0))
+        self.wiro_model_var.trace_add("write", lambda *_: self._render_wiro_params())
+
+        line3 = ttk.Frame(tab)
+        line3.pack(fill="x", pady=(4, 0))
+        widgets = []
+        for text, var in (("同時跑", self.wiro_parallel_var), ("單張逾時(分)", self.wiro_timeout_var)):
+            ttk.Label(line3, text=text).pack(side="left", padx=(6, 2))
+            sp = ttk.Spinbox(line3, from_=1, to=10 ** 6, textvariable=var, width=5, font=F)
+            sp.pack(side="left")
+            widgets.append(sp)
+        ttk.Label(line3, text="本輪花費上限 USD（0＝不限）").pack(side="left", padx=(12, 2))
+        budget = ttk.Entry(line3, textvariable=self.wiro_budget_var, width=8, font=F)
+        budget.pack(side="left")
+        widgets.append(budget)
+
+        line4 = ttk.Frame(tab)
+        line4.pack(fill="x", pady=(4, 0))
+        ttk.Label(line4, text="餘額：").pack(side="left", padx=(6, 0))
+        self.lbl_wiro_balance = ttk.Label(line4, text="—")
+        self.lbl_wiro_balance.pack(side="left")
+        self.btn_wiro_balance = ttk.Button(line4, text="查詢餘額", command=self._query_wiro_balance)
+        self.btn_wiro_balance.pack(side="left", padx=(6, 0))
+        self.lbl_wiro_spent = ttk.Label(line4, text="本輪已花：$0.0000")
+        self.lbl_wiro_spent.pack(side="left", padx=(16, 0))
+        ttk.Label(line4, text="　失敗不收費、不重試；Wiro 依餘額限制同時張數（餘額 10 美元＝1 張）",
+                  foreground=STATUS_COLORS["neutral"]).pack(side="left")
+
+        fixed = [self.ent_wiro_key, self.ent_wiro_secret, show, self.cmb_wiro_model]
+        self._lockable += fixed + widgets
+        self._profile_widgets += fixed  # 跑的期間（含暫停）不能換金鑰或模型
+        self._render_wiro_params()
+
+    def _toggle_wiro_show(self):
+        ch = "" if self.wiro_show_var.get() else "•"
+        self.ent_wiro_key.configure(show=ch)
+        self.ent_wiro_secret.configure(show=ch)
+
+    def _save_wiro_keys(self):
+        try:
+            save_keys(RUNTIME_DIR, self.wiro_key_var.get(), self.wiro_secret_var.get())
+        except OSError as e:
+            _write_log(f"wiro key save failed -> {type(e).__name__}", "WARN")
+
+    @staticmethod
+    def _param_label(value):
+        return "(auto)" if value == "" else value
+
+    def _render_wiro_params(self):
+        for w in self._wiro_param_widgets:
+            for lst in (self._lockable, self._profile_widgets):
+                if w in lst:
+                    lst.remove(w)
+            w.destroy()
+        self._wiro_param_widgets = []
+        model = self.wiro_model_var.get().strip().strip("/")
+        spec = MODELS.get(model)
+        if spec is None:
+            w = ttk.Label(self.wiro_param_frame, text="自訂模型：只送 prompt 和參考圖，其他參數用模型預設",
+                          foreground=STATUS_COLORS["neutral"])
+            w.pack(side="left")
+            self._wiro_param_widgets.append(w)
+        else:
+            current = model_params(model, self._wiro_params.get(model))
+            for name, options in spec["select"]:
+                labels = [self._param_label(o) for o in options]
+                lbl = ttk.Label(self.wiro_param_frame, text=f"{name}：")
+                lbl.pack(side="left", padx=(6, 0))
+                var = tk.StringVar(value=self._param_label(current[name]))
+                cmb = ttk.Combobox(self.wiro_param_frame, textvariable=var, state="readonly", font=FS,
+                                   values=labels, width=max(len(x) for x in labels) + 2)
+                cmb.pack(side="left")
+                cmb.bind("<<ComboboxSelected>>", lambda e, n=name, v=var, opts=options, labs=labels:
+                         self._set_wiro_param(model, n, opts[labs.index(v.get())]))
+                self._wiro_param_widgets += [lbl, cmb]
+                self._lockable.append(cmb)
+                self._profile_widgets.append(cmb)
+            if self.runner is not None:
+                for w in self._wiro_param_widgets:
+                    if isinstance(w, ttk.Combobox):
+                        w.configure(state="disabled")
+        self._schedule_save()
+
+    def _set_wiro_param(self, model, name, value):
+        self._wiro_params.setdefault(model, {})[name] = value
+        self._schedule_save()
+
+    def _query_wiro_balance(self):
+        key, secret = self.wiro_key_var.get().strip(), self.wiro_secret_var.get().strip()
+        if not key:
+            self.lbl_wiro_balance.config(text="請先填 API key")
+            return
+        self.lbl_wiro_balance.config(text="查詢中…")
+
+        def work():  # 網路查詢放背景，結果丟回 GUI queue
+            try:
+                self.events.put(("balance", WiroClient(key, api_secret=secret).balance(), None))
+            except WiroError as e:
+                self.events.put(("balance", None, e.code))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_balance(self, value, code):
+        if code == "AUTH":
+            text = "API key 無效"
+        elif code:
+            text = f"查不到（{code}）"
+        elif value is None:
+            text = "查不到（Wiro 沒公開餘額格式，請到 Wiro 後台看）"
+        else:
+            text = f"${value:.2f}"
+        self.lbl_wiro_balance.config(text=text)
+
+    def _engine(self) -> str:
+        try:
+            return ENGINES[self.nb.index(self.nb.select())]
+        except (tk.TclError, IndexError):
+            return "web"
+
+    def _lock_tabs(self, lock):
+        """執行中（含暫停、等連線、預約）不能切到另一種生圖方式。"""
+        current = self.nb.select()
+        for tab in self.nb.tabs():
+            self.nb.tab(tab, state="disabled" if lock and tab != current else "normal")
+
+    def _max_jobs(self) -> int:
+        try:
+            return max(0, int(self.max_jobs_var.get()))
+        except (tk.TclError, ValueError):
+            return 0
+
+    def _update_mode_ui(self):
+        wiro = self._engine() == "wiro"
+        mode = self.mode_var.get()
+        grok = not wiro and mode == MODE_LABELS["grok"]
+        gemini = not wiro and mode == MODE_LABELS["gemini"]
+        pending = grok or gemini
+        self.lbl_mode_hint.configure(
+            text="尚未開放：可儲存設定、掃描需求，生圖功能待接入。" if pending else "使用 ChatGPT 生圖。",
+            foreground="#A65D00" if pending else STATUS_COLORS["neutral"])
+        if self.runner is None and self._connect_deadline is None and self._scheduled_at is None:
+            self.btn_start.configure(state="disabled" if pending else "normal")
+        # 連線燈只跟網頁生圖有關
+        if wiro:
+            self.lbl_conn.pack_forget()
+        elif not self.lbl_conn.winfo_ismapped():
+            self.lbl_conn.pack(side="right")
+
+    def _update_schedule_ui(self):
+        self.delay_frame.pack_forget()
+        self.clock_frame.pack_forget()
+        mode = self.start_mode_var.get()
+        if mode == START_LABELS["delay"]:
+            self.delay_frame.pack(side="left")
+        elif mode == START_LABELS["clock"]:
+            self.clock_frame.pack(side="left")
+        self.btn_start.configure(text="▶ 開始" if mode == START_LABELS["now"] else "預約開始")
 
     def _show_format_help(self):
         existing = getattr(self, "_format_help_window", None)
@@ -276,9 +604,185 @@ class ToolApp:
         window.bind("<Escape>", lambda event: window.destroy())
         text.focus_set()
 
+    def _show_settings_dialog(self, initial_tab: str = "prefix"):
+        existing = getattr(self, "_settings_window", None)
+        if existing is not None and existing.winfo_exists():
+            existing.deiconify()
+            existing.lift()
+            existing.focus_set()
+            return
+        window = tk.Toplevel(self.root)
+        self._settings_window = window
+        self._r18_settings_window = window
+        window.title("設定")
+        window.transient(self.root)
+        window.resizable(False, False)
+
+        nb = ttk.Notebook(window, style="Settings.TNotebook")
+        nb.pack(fill="both", expand=True, padx=12, pady=(12, 6))
+
+        # --- Tab 1: 模型前綴 Prompt ---
+        tab_prefix = ttk.Frame(nb, padding=12)
+        nb.add(tab_prefix, text=" 模型前綴 Prompt ")
+
+        prefix_nb = ttk.Notebook(tab_prefix, style="SubSettings.TNotebook")
+        prefix_nb.pack(fill="both", expand=True)
+
+        prefix_texts = {}
+        models = [
+            ("gpt", "GPT mode", "ChatGPT (GPT mode) 生圖前綴 Prompt：", self.prompt_prefix_gpt_var.get()),
+            ("grok", "Grok mode", "Grok (Grok mode) 生圖前綴 Prompt：", self.prompt_prefix_grok_var.get()),
+            ("gemini", "Gemini mode", "Gemini (Gemini mode) 生圖前綴 Prompt：", self.prompt_prefix_gemini_var.get()),
+        ]
+
+        presets = [
+            "(選擇範本...)",
+            "請直接生成圖片，不要提問。",
+            "請根據描述生成一張高品質、細節豐富的圖片，不要提問。",
+            "High quality photo, 8k resolution, highly detailed, photorealistic",
+            "Anime style, vivid colors, detailed lineart, masterpiece",
+            "【清空內容】",
+        ]
+
+        for prov, label, desc, initial_val in models:
+            sub = ttk.Frame(prefix_nb, padding=10)
+            prefix_nb.add(sub, text=f" {label} ")
+
+            top_row = ttk.Frame(sub)
+            top_row.pack(fill="x", pady=(0, 6))
+            ttk.Label(top_row, text=desc, font=FS).pack(side="left")
+
+            preset_cb = ttk.Combobox(top_row, state="readonly", values=presets, width=22, font=FS)
+            preset_cb.set(presets[0])
+            preset_cb.pack(side="right")
+
+            txt = scrolledtext.ScrolledText(sub, wrap="word", font=FS, height=14, width=60,
+                                            relief="solid", bd=1, highlightthickness=1,
+                                            highlightbackground="#94A3B8", highlightcolor="#1A6BAF")
+            txt.pack(fill="both", expand=True, pady=(0, 6))
+            txt.insert("1.0", initial_val)
+            prefix_texts[prov] = txt
+
+            def _make_select_handler(target_txt, cb):
+                def _on_select(event):
+                    choice = cb.get()
+                    if choice == "【清空內容】":
+                        target_txt.delete("1.0", "end")
+                    elif choice and choice != presets[0]:
+                        cur = target_txt.get("1.0", "end").strip()
+                        if cur:
+                            target_txt.insert("end", f"\n{choice}")
+                        else:
+                            target_txt.insert("1.0", choice)
+                    cb.set(presets[0])
+                return _on_select
+
+            preset_cb.bind("<<ComboboxSelected>>", _make_select_handler(txt, preset_cb))
+            ttk.Label(sub, text="說明：送出該模式任務時，會自動加在 MD 原始 Prompt 前方（留空則不添加）。",
+                      foreground="#888888", font=FS).pack(anchor="w")
+
+        cur_provider = next((k for k, v in MODE_LABELS.items() if v == self.mode_var.get()), "gpt")
+        prov_order = ["gpt", "grok", "gemini"]
+        if cur_provider in prov_order:
+            prefix_nb.select(prov_order.index(cur_provider))
+
+        # --- Tab 2: 違規被拒重試 ---
+        tab_r18 = ttk.Frame(nb, padding=12)
+        nb.add(tab_r18, text=" 違規被拒重試 ")
+
+        limit_var = tk.IntVar(value=self.r18_retry_limit_var.get())
+        text_var = tk.StringVar(value=self.r18_retry_text_var.get())
+
+        row1 = ttk.Frame(tab_r18)
+        row1.pack(fill="x", pady=(0, 10))
+        ttk.Label(row1, text="重試次數：", font=FS).pack(side="left")
+        sp_limit = ttk.Spinbox(row1, from_=0, to=10, textvariable=limit_var, width=5, font=F)
+        sp_limit.pack(side="left", padx=(4, 8))
+        ttk.Label(row1, text="次（設 0 代表被拒直接記錄失敗、不重試）", foreground="#666666", font=FS).pack(side="left")
+
+        row2 = ttk.Frame(tab_r18)
+        row2.pack(fill="x", pady=(0, 10))
+        ttk.Label(row2, text="重試送出文字：", font=FS).pack(side="left")
+        ent_text = ttk.Entry(row2, textvariable=text_var, font=FS, width=42)
+        ent_text.pack(side="left", fill="x", expand=True, padx=(4, 0))
+
+        row3 = ttk.Frame(tab_r18)
+        row3.pack(fill="x", pady=(0, 4))
+        ttk.Label(row3, text="觸發判定關鍵字：", font=FS).pack(side="left")
+        ttk.Label(row3, text="（被 ChatGPT 拒絕且回覆命中任一詞時觸發）", foreground="#666666", font=FS).pack(side="left")
+
+        txt_keywords = scrolledtext.ScrolledText(tab_r18, wrap="word", font=FS, height=8, width=60,
+                                                 relief="solid", bd=1, highlightthickness=1,
+                                                 highlightbackground="#94A3B8", highlightcolor="#1A6BAF")
+        txt_keywords.pack(fill="both", expand=True, pady=(0, 4))
+        txt_keywords.insert("1.0", self.r18_keywords_var.get())
+
+        row4 = ttk.Frame(tab_r18)
+        row4.pack(fill="x", pady=(0, 6))
+        ttk.Label(row4, text="說明：多個關鍵字以逗號 (,) 或換行隔開。", foreground="#888888", font=FS).pack(side="left")
+
+        if initial_tab == "r18":
+            nb.select(1)
+
+        # --- 分隔線與底部按鈕列 ---
+        ttk.Separator(window, orient="horizontal").pack(fill="x", padx=12, pady=(6, 2))
+        btn_bar = ttk.Frame(window, padding=(12, 6, 12, 12))
+        btn_bar.pack(fill="x")
+
+        def _reset_defaults():
+            limit_var.set(Profile().r18_retry_limit)
+            text_var.set(Profile().r18_retry_text)
+            txt_keywords.delete("1.0", "end")
+            txt_keywords.insert("1.0", Profile().r18_keywords)
+            for prov, t in prefix_texts.items():
+                t.delete("1.0", "end")
+                t.insert("1.0", getattr(Profile(), f"prompt_prefix_{prov}", ""))
+
+        def _save_and_close():
+            try:
+                val = int(limit_var.get())
+            except (tk.TclError, ValueError):
+                val = Profile().r18_retry_limit
+            self.r18_retry_limit_var.set(max(0, val))
+            new_text = text_var.get().strip()
+            self.r18_retry_text_var.set(new_text or Profile().r18_retry_text)
+            raw_kw = txt_keywords.get("1.0", "end").strip()
+            self.r18_keywords_var.set(raw_kw or Profile().r18_keywords)
+            self.prompt_prefix_gpt_var.set(prefix_texts["gpt"].get("1.0", "end").strip())
+            self.prompt_prefix_grok_var.set(prefix_texts["grok"].get("1.0", "end").strip())
+            self.prompt_prefix_gemini_var.set(prefix_texts["gemini"].get("1.0", "end").strip())
+            self._schedule_save()
+            window.destroy()
+
+        ttk.Button(btn_bar, text="恢復預設值", command=_reset_defaults).pack(side="left")
+        ttk.Button(btn_bar, text="取消", command=window.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(btn_bar, text="確定", command=_save_and_close).pack(side="right")
+
+        window.bind("<Escape>", lambda event: window.destroy())
+        window.update_idletasks()
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        win_w = min(1120, max(850, sw - 60))
+        win_h = min(780, max(620, sh - 90))
+        rx, ry = self.root.winfo_x(), self.root.winfo_y()
+        rw, rh = self.root.winfo_width(), self.root.winfo_height()
+        x = max(10, rx + (rw - win_w) // 2)
+        y = max(10, ry + (rh - win_h) // 2)
+        window.geometry(f"{win_w}x{win_h}+{x}+{y}")
+        window.minsize(min(760, sw - 60), min(540, sh - 90))
+        window.resizable(True, True)
+        window.grab_set()
+        window.focus_set()
+
+    def _show_r18_settings(self):
+        self._show_settings_dialog(initial_tab="r18")
+
     def _all_vars(self):
-        out = [self.shared_ref_var, self.tabs_var, self.delay_min_var, self.delay_max_var,
-               self.limit_wait_var, self.timeout_var, self.followup_var]
+        out = [self.mode_var, self.shared_ref_var, self.tabs_var, self.delay_min_var, self.delay_max_var,
+               self.limit_wait_var, self.timeout_var, self.followup_var,
+               self.prompt_prefix_gpt_var, self.prompt_prefix_grok_var, self.prompt_prefix_gemini_var,
+               self.r18_retry_limit_var, self.r18_retry_text_var, self.r18_keywords_var,
+               self.wiro_parallel_var, self.wiro_timeout_var, self.wiro_budget_var]
         for v in self.rows:
             out += list(v.values())
         return out
@@ -307,6 +811,10 @@ class ToolApp:
     def _profile_to_ui(self, p: Profile):
         self._loading = True
         try:
+            self.mode_var.set(MODE_LABELS.get(p.provider, MODE_LABELS["gpt"]))
+            self.prompt_prefix_gpt_var.set(p.prompt_prefix_gpt)
+            self.prompt_prefix_grok_var.set(p.prompt_prefix_grok)
+            self.prompt_prefix_gemini_var.set(p.prompt_prefix_gemini)
             self.shared_ref_var.set(p.shared_ref_dir)
             self.tabs_var.set(p.tabs)
             self.delay_min_var.set(p.delay_min)
@@ -314,6 +822,16 @@ class ToolApp:
             self.limit_wait_var.set(p.limit_wait_min)
             self.timeout_var.set(p.job_timeout_min)
             self.followup_var.set(p.followup_text)
+            self.r18_retry_limit_var.set(p.r18_retry_limit)
+            self.r18_retry_text_var.set(p.r18_retry_text)
+            self.r18_keywords_var.set(p.r18_keywords)
+            self._wiro_params = {k: dict(v) for k, v in p.wiro_params.items() if isinstance(v, dict)}
+            self.wiro_model_var.set(p.wiro_model)
+            self._render_wiro_params()  # 換設定檔時模型可能沒變，參數選項仍要重畫
+            self.wiro_parallel_var.set(p.wiro_parallel)
+            self.wiro_timeout_var.set(p.wiro_timeout_min)
+            self.wiro_budget_var.set(f"{p.wiro_budget:g}")
+            self.nb.select(ENGINES.index(p.engine))
             for v, row in zip(self.rows, p.rows):
                 v["enabled"].set(row.enabled)
                 v["md_path"].set(row.md_path)
@@ -329,10 +847,24 @@ class ToolApp:
             except (tk.TclError, ValueError):
                 return default
         p = Profile(
+            provider=next((key for key, label in MODE_LABELS.items() if label == self.mode_var.get()), "gpt"),
+            prompt_prefix_gpt=self.prompt_prefix_gpt_var.get().strip(),
+            prompt_prefix_grok=self.prompt_prefix_grok_var.get().strip(),
+            prompt_prefix_gemini=self.prompt_prefix_gemini_var.get().strip(),
             shared_ref_dir=self.shared_ref_var.get().strip(),
             tabs=num(self.tabs_var, 2), delay_min=num(self.delay_min_var, 30), delay_max=num(self.delay_max_var, 90),
             limit_wait_min=num(self.limit_wait_var, 60), job_timeout_min=num(self.timeout_var, 10),
-            followup_text=self.followup_var.get().strip() or Profile().followup_text)
+            followup_text=self.followup_var.get().strip() or Profile().followup_text,
+            r18_retry_limit=num(self.r18_retry_limit_var, 3),
+            r18_retry_text=self.r18_retry_text_var.get().strip() or Profile().r18_retry_text,
+            r18_keywords=self.r18_keywords_var.get().strip() or Profile().r18_keywords,
+            engine=self._engine(), wiro_model=self.wiro_model_var.get(),
+            wiro_params={k: dict(v) for k, v in self._wiro_params.items()},
+            wiro_parallel=num(self.wiro_parallel_var, 1), wiro_timeout_min=num(self.wiro_timeout_var, 10))
+        try:
+            p.wiro_budget = float(self.wiro_budget_var.get() or 0)
+        except ValueError:
+            p.wiro_budget = 0.0
         p.rows = [QueueRow(enabled=v["enabled"].get(), md_path=v["md_path"].get().strip(),
                            out_dir=v["out_dir"].get().strip(), ref_dir=v["ref_dir"].get().strip())
                   for v in self.rows]
@@ -412,24 +944,69 @@ class ToolApp:
     # ---- 掃描與狀態清單 ----
 
     def _scan(self):
-        p = self._ui_to_profile()
+        self._scan_jobs(self._ui_to_profile())
+
+    def _scan_jobs(self, p):
+        """掃描並顯示；回傳套用勾選後的段落。"""
         jobs, errors = build_jobs(p.rows, p.shared_ref_dir)
         self._show_jobs(jobs, errors)
+        return self._jobs
 
     def _show_jobs(self, jobs, errors):
+        # runner 傳來的清單可能是暫停前的勾選，一律以畫面上的勾選為準
+        jobs = apply_selection(jobs, self._excluded)
+        self._jobs, self._errors = jobs, errors
+        top = self.tree.yview()[0]
         self.tree.delete(*self.tree.get_children())
         counts = {}
-        for j in jobs:
+        for no, j in enumerate(jobs, 1):
             counts[j.status] = counts.get(j.status, 0) + 1
             self.tree.insert("", "end", iid=j.key, values=(
-                j.md_path.name, j.tag, STATUS_TEXT.get(j.status, j.status), reason_text(j.reason)))
+                self._run_mark(j), no, j.md_path.name, j.tag, STATUS_TEXT.get(j.status, j.status),
+                reason_text(j.reason)))
+        self.tree.yview_moveto(top)
         summary = "　".join(f"{STATUS_TEXT[s]} {counts.get(s, 0)}" for s in ("ready", "running", "done", "skipped", "failed"))
         if errors:
             summary += "　｜　" + "；".join(row_error_text(e) for e in errors)
         self.lbl_summary.config(text=summary, foreground=STATUS_COLORS["error"] if errors else "")
 
+    @staticmethod
+    def _run_mark(job):
+        if not is_selectable(job):
+            return ""
+        return "☐" if job.reason == "unchecked" else "☑"
+
+    def _selection_editable(self):
+        return self.runner is None or self._paused
+
+    def _on_tree_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell" or self.tree.identify_column(event.x) != "#1":
+            return
+        key = self.tree.identify_row(event.y)
+        job = next((j for j in self._jobs if j.key == key), None)
+        if job is None or not is_selectable(job) or not self._selection_editable():
+            return
+        self._excluded.symmetric_difference_update({key})
+        self._show_jobs(self._jobs, self._errors)
+        return "break"
+
+    def _select_from(self):
+        try:
+            n = int(self.start_from_var.get())
+        except (tk.TclError, ValueError):
+            return
+        for no, j in enumerate(self._jobs, 1):
+            if is_selectable(j):
+                (self._excluded.add if no < n else self._excluded.discard)(j.key)
+        self._show_jobs(self._jobs, self._errors)
+
+    def _select_all(self):
+        self._excluded.difference_update(j.key for j in self._jobs)
+        self._show_jobs(self._jobs, self._errors)
+
     def _update_job(self, key, status, reason):
         if self.tree.exists(key):
+            self.tree.set(key, "run", "" if status in ("running", "done", "failed") else self.tree.set(key, "run"))
             self.tree.set(key, "status", STATUS_TEXT.get(status, status))
             self.tree.set(key, "reason", reason_text(reason))
             if status == "running":
@@ -437,11 +1014,78 @@ class ToolApp:
 
     # ---- 執行控制 ----
 
+    def _request_start(self):
+        if self.runner is not None or self._scheduled_at is not None or self._connect_deadline is not None:
+            return
+        if self._engine() == "web" and self.mode_var.get() in (MODE_LABELS["grok"], MODE_LABELS["gemini"]):
+            self._start()
+            return
+        mode = next((key for key, label in START_LABELS.items() if label == self.start_mode_var.get()), "")
+        try:
+            target = resolve_start_time(mode, self.start_delay_var.get(), self.start_clock_var.get(), datetime.now())
+        except ValueError as e:
+            messagebox.showerror("預約設定有誤", str(e), parent=self.root)
+            return
+        if target is None:
+            self._start()
+            return
+        p = self._ui_to_profile()
+        jobs = self._scan_jobs(p)
+        if not any(j.status == "ready" for j in jobs):
+            messagebox.showinfo("沒有可跑的圖", "目前沒有可以預約的段落，請看狀態清單的原因。", parent=self.root)
+            return
+        self._flush_save()
+        self._scheduled_at = target
+        self._set_running_ui(True)
+        self.btn_pause.configure(state="disabled")
+        self.btn_stop.configure(state="disabled")
+        self.btn_cancel_schedule.configure(state="normal")
+        _write_log(f"start scheduled for {target:%Y-%m-%d %H:%M:%S}")
+        self._check_schedule()
+
+    def _check_schedule(self):
+        if self._schedule_after is not None:
+            self.root.after_cancel(self._schedule_after)
+            self._schedule_after = None
+        if self._scheduled_at is None:
+            return
+        remaining = math.ceil((self._scheduled_at - datetime.now()).total_seconds())
+        if remaining <= 0:
+            self._scheduled_at = None
+            self._set_running_ui(False)
+            _write_log("scheduled start due")
+            self._start()  # 直接執行，不能再走預約入口
+            return
+        hours, rest = divmod(remaining, 3600)
+        minutes, seconds = divmod(rest, 60)
+        self._set_status(f"預約中：{self._scheduled_at:%m/%d %H:%M:%S} 開始"
+                         f"（剩餘 {hours:02d}:{minutes:02d}:{seconds:02d}）；工具與電腦需保持開啟、勿睡眠")
+        self._schedule_after = self.root.after(1000, self._check_schedule)
+
+    def _cancel_schedule(self):
+        if self._schedule_after is not None:
+            self.root.after_cancel(self._schedule_after)
+            self._schedule_after = None
+        if self._scheduled_at is None:
+            return
+        self._scheduled_at = None
+        self._set_running_ui(False)
+        self._set_status("已取消預約")
+        _write_log("scheduled start cancelled")
+
     def _start(self):
         self._flush_save()
         p = self._ui_to_profile()
-        jobs, errors = build_jobs(p.rows, p.shared_ref_dir)
-        self._show_jobs(jobs, errors)
+        if p.engine == "wiro":
+            self._start_wiro(p)
+            return
+        if p.provider != "gpt":
+            self._connect_deadline = None
+            self._update_mode_ui()
+            prov_label = MODE_LABELS.get(p.provider, p.provider)
+            self._set_status(f"{prov_label} 生圖功能尚未開放；可先儲存設定或掃描需求。")
+            return
+        jobs = self._scan_jobs(p)
         if not any(j.status == "ready" for j in jobs):
             messagebox.showinfo("沒有可跑的圖", "目前沒有可以跑的段落，請看狀態清單的原因。")
             return
@@ -451,6 +1095,8 @@ class ToolApp:
             self._connect_deadline = datetime.now().timestamp() + CONNECT_WAIT_SEC
             self.status_var.set("等待擴充功能連線，連上後自動開始…")
             self.btn_start.config(state="disabled")
+            self.cmb_mode.config(state="disabled")
+            self._lock_tabs(True)
             self.root.after(1000, self._wait_connect_then_start)
             return
         self._connect_deadline = None
@@ -458,7 +1104,28 @@ class ToolApp:
             if not messagebox.askyesno("擴充功能未連線",
                                        "還沒偵測到 Chrome 擴充功能連線。\n請確認 Chrome 開著並已載入擴充功能。\n\n仍要開始嗎？"):
                 return
-        self.runner = Runner(p, self.bridge, self.events, self.store)
+        self.runner = Runner(p, self.bridge, self.events, self.store, excluded=self._excluded,
+                             max_jobs=self._max_jobs())
+        self._paused = False
+        self._set_running_ui(True)
+        self.runner.start()
+
+    def _start_wiro(self, p):
+        key = self.wiro_key_var.get().strip()
+        if not key:
+            self._connect_deadline = None
+            messagebox.showinfo("還沒填 API key", "請先在「Wiro API」分頁填入 API key。", parent=self.root)
+            return
+        jobs = self._scan_jobs(p)
+        if not any(j.status == "ready" for j in jobs):
+            messagebox.showinfo("沒有可跑的圖", "目前沒有可以跑的段落，請看狀態清單的原因。")
+            return
+        model = p.wiro_model
+        client = WiroClient(key, model, model_params(model, p.wiro_params.get(model)),
+                            api_secret=self.wiro_secret_var.get())
+        self.lbl_wiro_spent.config(text="本輪已花：$0.0000")
+        self.runner = WiroRunner(p, client, self.events, self.store, excluded=self._excluded,
+                                 max_jobs=self._max_jobs())
         self._paused = False
         self._set_running_ui(True)
         self.runner.start()
@@ -468,6 +1135,8 @@ class ToolApp:
             return
         if self.bridge.connected() or datetime.now().timestamp() >= self._connect_deadline:
             self.btn_start.config(state="normal")
+            self.cmb_mode.config(state="readonly")
+            self._lock_tabs(False)
             self._start()  # 連上就直接跑；逾時則走原本的「仍要開始嗎？」詢問
             return
         self.root.after(1000, self._wait_connect_then_start)
@@ -477,7 +1146,7 @@ class ToolApp:
             return
         if self._paused:
             self._flush_save()
-            self.runner.resume(self._ui_to_profile())  # 暫停期間改的設定一起套用
+            self.runner.resume(self._ui_to_profile(), self._excluded, self._max_jobs())  # 暫停期間改的設定、勾選一起套用
             self._set_settings_editable(False)
         else:
             self.runner.pause()
@@ -499,7 +1168,9 @@ class ToolApp:
         state = "disabled" if running else "normal"
         for w in self._lockable:
             try:
-                w.configure(state="readonly" if (w is self.cmb_profile and not running) else state)
+                readonly = w in (self.cmb_profile, self.cmb_mode, self.cmb_start_mode) or (
+                    isinstance(w, ttk.Combobox) and w in self._wiro_param_widgets)
+                w.configure(state="readonly" if readonly and not running else state)
             except tk.TclError:
                 pass
         self.btn_scan.config(state=state)
@@ -507,6 +1178,10 @@ class ToolApp:
         self.btn_pause.config(state="normal" if running else "disabled", text="暫停")
         self.btn_stop.config(state="normal" if running else "disabled")
         self.btn_resume_limit.config(state="disabled")
+        self.btn_cancel_schedule.configure(state="disabled")
+        self._lock_tabs(running)
+        if not running:
+            self._update_mode_ui()
 
     def _set_settings_editable(self, editable):
         """暫停／停止中開放改設定（節奏、補送文字、佇列）；設定檔切換仍鎖住。"""
@@ -570,6 +1245,10 @@ class ToolApp:
                     self._on_state(event[1], event[2])
                 elif kind == "log":
                     self._append_log(event[1])
+                elif kind == "cost":
+                    self.lbl_wiro_spent.config(text=f"本輪已花：${event[1]:.4f}")
+                elif kind == "balance":
+                    self._show_balance(event[1], event[2])
         except queue.Empty:
             pass
         self.root.after(150, self._poll_queue)
@@ -584,6 +1263,10 @@ class ToolApp:
     # ---- 關閉 ----
 
     def _on_close(self):
+        if self._scheduled_at is not None:
+            if not messagebox.askyesno("取消預約並關閉", f"已預約 {self._scheduled_at:%m/%d %H:%M} 開始，關閉工具會取消預約。\n確定關閉嗎？", parent=self.root):
+                return
+            self._cancel_schedule()
         if self.runner and self.runner.is_alive():
             if not messagebox.askyesno("確認關閉", "還在跑圖，確定要關閉嗎？\n正在產生的圖會中斷，下次開始時會重新產生。"):
                 return

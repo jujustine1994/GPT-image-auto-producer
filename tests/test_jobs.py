@@ -166,3 +166,19 @@ def test_invalid_filename_tag_fails(env, tag):
     body = (f"### {tag}\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n")
     jobs = build_jobs([make_row(tmp, out, body)], str(ref))[0]
     assert jobs[0].status == FAILED and jobs[0].reason == "bad_tag"
+
+
+def test_apply_selection_unchecks_and_rechecks(env):
+    from jobs import UNCHECKED, apply_selection, is_selectable
+    tmp, ref, out = env
+    row = make_row(tmp, out, section("a") + section("b") + section("c", done="true"))
+    jobs, _ = build_jobs([row], "")
+    keys = by_tag(jobs)
+    off = apply_selection(jobs, {keys["a"].key, keys["c"].key})
+    got = by_tag(off)
+    assert (got["a"].status, got["a"].reason) == (SKIPPED, UNCHECKED)
+    assert got["b"].status == READY
+    assert got["c"].reason == "processed"  # 本來就不跑的不受勾選影響
+    assert [is_selectable(j) for j in off] == [True, True, False]
+    back = by_tag(apply_selection(off, set()))
+    assert (back["a"].status, back["a"].reason) == (READY, None)

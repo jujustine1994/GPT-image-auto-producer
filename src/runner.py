@@ -16,18 +16,23 @@ from bridge import BridgeError
 from chrome import ToolWindows
 from failures import clear_failure, record_failure
 from imaging import save_png
-from jobs import build_jobs, job_key, output_path
+from jobs import apply_selection, build_jobs, job_key, output_path
 from limits import parse_reset_time
 from logger import _write_log, _write_log_header, format_elapsed
 from mdspec import SpecError, mark_done
+from profiles import parse_r18_keywords
 from scheduler import Scheduler
 
-RUN_REASONS = ("no_image", "refused", "refused_r18", "timeout", "tab_lost", "error", "writeback_failed")
+RUN_REASONS = ("no_image", "refused", "refused_r18", "timeout", "tab_lost", "error", "writeback_failed",
+               "too_many_refs")
 # 被拒回覆含任一個就算 R18 因素（使用者指定）。R18 被擋＝ChatGPT 正常在回應，不算進斷路器
-R18_KEYWORDS = ("色情", "性", "裸露")
+R18_KEYWORDS = ("色情", "性", "不雅", "詐欺", "詐騙", "裸")
+R18_RETRY_TEXT = "你判斷錯誤，請重試一次"
+R18_RETRY_LIMIT = 3
 STABLE_STATES = ("text", "image", "refused", "limit")
 
 CONSECUTIVE_FAILURE_LIMIT = 3
+FAILURE_COOLDOWN = 600  # 連續失敗第一次先休息 10 分鐘再重送（實務上多半是短時間額度用完）
 TICK = 2.0
 STATUS_EVERY = 5.0
 TIMEOUTS = {"openTab": 60, "submit": 240, "followUp": 120, "status": 20, "fetchImage": 60,
@@ -42,15 +47,25 @@ class Slot:
     last_status_at: float = 0.0
     after_turn: int = 0
     followed_up: bool = False
+    r18_retries: int = 0
     conv_url: str | None = None
     stable: str | None = None   # 上一次讀到的 text/image，連續兩次相同才採用
     started_at: float = 0.0
+    task_id: str | None = None  # API 模式（Wiro）的任務 ID；網頁模式不用
 
 
 class Runner(threading.Thread):
-    def __init__(self, profile, bridge, events, store, clock=time.time, sleep=time.sleep, windows=None):
+    LOG_TAG = ""                                  # log 標頭補充（API 模式寫模型名）
+    USE_FAILURE_BREAKER = True                    # 連續失敗斷路器（網頁版額度用完時頁面不一定認得出來）
+
+    def __init__(self, profile, bridge, events, store, clock=time.time, sleep=time.sleep, windows=None,
+                 excluded=(), max_jobs=0):
         super().__init__(daemon=True)
         self.profile = copy.deepcopy(profile)
+        self.excluded = frozenset(excluded)  # 狀態清單取消勾選的 job key
+        self.max_jobs = max(0, int(max_jobs or 0))  # 本輪最多送出幾張不同的圖，0＝不限（防止燒光額度）
+        self._sent_keys: set[str] = set()
+        self._quota_logged = False
         self.bridge = bridge
         # 工具視窗由這裡用 Win32 縮小：擴充功能端 state:'minimized' 在 Windows 上實測無效（Civit run_id=35）
         self.windows = windows or ToolWindows()
@@ -68,6 +83,9 @@ class Runner(threading.Thread):
         self._state = None
         self._needs_user_reason = None
         self._consecutive_failures = 0
+        self._failure_streak: list[str] = []  # 這一串連續失敗的 job key，冷卻後重送
+        self._cooldown_used = False           # 冷卻後還沒成功過一張，再連續失敗就停下來
+        self._cooldown_until: float | None = None
         self._lock = threading.Lock()
         self._pending_controls = []
 
@@ -76,9 +94,13 @@ class Runner(threading.Thread):
     def pause(self):
         self._control("pause")
 
-    def resume(self, profile=None):
-        """繼續；帶 profile 時先套用暫停期間改的設定（節奏、補送文字、佇列）。"""
-        self._control(("resume", copy.deepcopy(profile)) if profile is not None else "resume")
+    def resume(self, profile=None, excluded=None, max_jobs=None):
+        """繼續；帶 profile 時先套用暫停期間改的設定（節奏、補送文字、佇列、勾選、張數上限）。"""
+        if profile is None:
+            self._control("resume")
+        else:
+            self._control(("resume", copy.deepcopy(profile), frozenset(excluded or ()),
+                           self.max_jobs if max_jobs is None else max(0, int(max_jobs))))
 
     def stop(self):
         self._control("stop")
@@ -94,8 +116,9 @@ class Runner(threading.Thread):
         with self._lock:
             controls, self._pending_controls = self._pending_controls, []
         for c in controls:
-            if isinstance(c, tuple):  # ("resume", 新設定)
+            if isinstance(c, tuple):  # ("resume", 新設定, 取消勾選, 張數上限)
                 self._apply_profile(c[1])
+                self.excluded, self.max_jobs = c[2], c[3]
                 c = c[0]
             if c == "pause":
                 self.scheduler.paused = True
@@ -103,6 +126,7 @@ class Runner(threading.Thread):
             elif c == "resume":
                 self.scheduler.paused = False
                 self._needs_user_reason = None
+                self._cooldown_used = False  # 使用者確認過了，下一串連續失敗再給一次冷卻重送
                 self._emit_state("running")
             elif c == "stop":
                 self.stopping = True
@@ -110,6 +134,7 @@ class Runner(threading.Thread):
                 self._emit_state("stopping")
             elif c == "resume_limit":
                 self.scheduler.resume_now()
+                self._cooldown_until = None
                 self._emit_state(*self._resting_state())
 
     def _apply_profile(self, p):
@@ -157,17 +182,11 @@ class Runner(threading.Thread):
         p = self.profile
         rows = sum(1 for r in p.rows if r.enabled and r.md_path.strip())
         self._t0 = self.clock()
-        _write_log_header(f"Run | {rows} rows | tabs={p.tabs} delay={p.delay_min}-{p.delay_max}s "
+        _write_log_header(f"Run{self.LOG_TAG} | {rows} rows | tabs={p.tabs} delay={p.delay_min}-{p.delay_max}s "
                           f"limit_wait={p.limit_wait_min}m timeout={p.job_timeout_min}m")
-        stale = self.store.stale()
-        if stale:
-            self._log(f"{len(stale)} job(s) were running when the app last closed; they will be redone", "WARN")
-            self.store.clear_all_running()
+        self._handle_stale()
         # 上次工具異常結束時留下的工具視窗，開始前先收掉（只收擴充功能記錄為工具自己開的）
-        try:
-            self._cmd("closeTabs")
-        except BridgeError:
-            pass
+        self._close_all_tabs()
         self._emit_state("running")
         try:
             while not self.finished:
@@ -186,18 +205,34 @@ class Runner(threading.Thread):
                 self._poll(slot)
         # 查完狀態才掃描：剛存好的底圖要能讓差分在同一個 tick 解鎖
         jobs, errors = build_jobs(self.profile.rows, self.profile.shared_ref_dir)
+        jobs = apply_selection(jobs, self.excluded)
         self._emit_scan(jobs, errors)
         self._update_wait_state()
         job = self.scheduler.next_job(jobs, self.clock())
+        if job is not None and self._quota_reached(job):
+            job = None
         if job is not None and not self.stopping:
             self._start(job)
             return
         busy = any(s.job is not None for s in self.slots)
-        if self.stopping and not busy:
+        if (self.stopping or self._quota_reached()) and not busy:
             self._finish()
         elif (not busy and not self.scheduler.paused and self.scheduler.limit_until is None
               and self.scheduler.is_idle(jobs)):
             self._finish()
+
+    def _quota_reached(self, job=None) -> bool:
+        """已送滿本輪張數上限；同一張重送（額度等待、冷卻）不重複計。"""
+        if not self.max_jobs or (job is not None and job.key in self._sent_keys):
+            return False
+        reached = len(self._sent_keys) >= self.max_jobs
+        if reached and not self._quota_logged:
+            self._quota_logged = True
+            self._log(f"run limit reached: {self.max_jobs} image(s) sent, finishing in-flight ones")
+        return reached
+
+    def _count_sent(self, key):
+        self._sent_keys.add(key)
 
     def _update_wait_state(self):
         until = self.scheduler.limit_until
@@ -226,10 +261,7 @@ class Runner(threading.Thread):
         if self.finished:
             return
         self.finished = True
-        try:
-            self.bridge.command("closeTabs", timeout=TIMEOUTS["closeTabs"])
-        except BridgeError:
-            pass
+        self._close_all_tabs()
         s = self.scheduler
         elapsed = format_elapsed(self.clock() - getattr(self, "_t0", self.clock()))
         self._log(f"{'CRASHED' if crashed else 'Finished'}: done {len(s.done_this_run)}, "
@@ -240,6 +272,18 @@ class Runner(threading.Thread):
 
     def _cmd(self, op, **kw):
         return self.bridge.command(op, timeout=TIMEOUTS.get(op, 30), **kw)
+
+    def _handle_stale(self):
+        stale = self.store.stale()
+        if stale:
+            self._log(f"{len(stale)} job(s) were running when the app last closed; they will be redone", "WARN")
+            self.store.clear_all_running()
+
+    def _close_all_tabs(self):
+        try:
+            self._cmd("closeTabs")
+        except BridgeError:
+            pass
 
     def _close_slot(self, slot):
         if slot in self.slots:
@@ -255,6 +299,7 @@ class Runner(threading.Thread):
         slot.job = None
         slot.stable = None
         slot.followed_up = False
+        slot.r18_retries = 0
         slot.conv_url = None
 
     def _needs_user(self, reason):
@@ -290,8 +335,10 @@ class Runner(threading.Thread):
             self._fail(slot, "error", f"read image -> {type(e).__name__}")
             return
         now = self.clock()
+        prefix = getattr(self.profile, f"prompt_prefix_{self.profile.provider}", "").strip()
+        prompt_text = f"{prefix}\n{job.prompt}".strip() if prefix else job.prompt
         try:
-            result = self._cmd("submit", tabId=slot.tab_id, prompt=job.prompt, images=images)
+            result = self._cmd("submit", tabId=slot.tab_id, prompt=prompt_text, images=images)
         except BridgeError as e:
             s.on_sent(job.key, self.clock())
             self._submit_error(slot, e)
@@ -302,6 +349,7 @@ class Runner(threading.Thread):
         slot.sent_at = slot.started_at = now
         slot.last_status_at = self.clock()
         slot.after_turn = int(result.get("turnCount", 0))
+        self._count_sent(job.key)
 
     def _submit_error(self, slot, e):
         job = slot.job
@@ -345,11 +393,34 @@ class Runner(threading.Thread):
         # R18 被擋證明 ChatGPT 正常在回應、不是額度問題，所以不算、還把計數歸零
         if reason == "refused_r18":
             self._consecutive_failures = 0
-        elif reason in ("no_image", "refused"):
+            self._failure_streak = []
+        elif reason in ("no_image", "refused") and self.USE_FAILURE_BREAKER:
+            now = self.clock()
+            if self._cooldown_until is not None and now < self._cooldown_until:
+                # 冷卻期間才回來的失敗（多分頁送出得早）也一樣是額度問題，一起重送，不計數
+                self.scheduler.failed_this_run.pop(job.key, None)
+                return
             self._consecutive_failures += 1
+            self._failure_streak.append(job.key)
             if self._consecutive_failures >= CONSECUTIVE_FAILURE_LIMIT:
                 self._consecutive_failures = 0
-                self._needs_user("consecutive_failures")
+                streak, self._failure_streak = self._failure_streak, []
+                if self._cooldown_used:
+                    self._needs_user("consecutive_failures")
+                else:
+                    self._failure_cooldown(streak, now)
+
+    def _failure_cooldown(self, keys, now):
+        """斷路器第一次跳：當作額度用完，休息後重送這串失敗的。冷卻後仍連續失敗才交給使用者。"""
+        self._cooldown_used = True
+        self._cooldown_until = now + FAILURE_COOLDOWN
+        for k in keys:
+            self.scheduler.failed_this_run.pop(k, None)
+        s = self.scheduler
+        s.limit_until = max(s.limit_until or 0, self._cooldown_until)
+        self._log(f"{len(keys)} consecutive failures -> cooling down until "
+                  f"{datetime.fromtimestamp(s.limit_until):%H:%M}, then resend them", "WARN")
+        self._emit_state("limit_wait", s.limit_until)
 
     def _fail(self, slot, reason, detail="", close=False, reply=""):
         job = slot.job
@@ -403,7 +474,12 @@ class Runner(threading.Thread):
             self._limit(job, st.get("message") or "")
         elif state == "refused":
             reply = st.get("reply") or ""
-            reason = "refused_r18" if any(k in reply for k in R18_KEYWORDS) else "refused"
+            reason = "refused_r18" if any(k in reply for k in self.r18_keywords) else "refused"
+            if reason == "refused_r18" and slot.r18_retries < self.r18_retry_limit:
+                slot.r18_retries += 1
+                self._log(f"{job.tag} -> R18 retry {slot.r18_retries}/{self.r18_retry_limit}", "WARN")
+                self._follow_up(slot, self.r18_retry_text)
+                return
             self._fail(slot, reason, reply=reply)
         elif state in ("text", "image"):
             if state == "image":
@@ -413,9 +489,27 @@ class Runner(threading.Thread):
             else:
                 self._fail(slot, "no_image", reply=st.get("reply") or "")
 
-    def _follow_up(self, slot):
+    @property
+    def r18_retry_limit(self) -> int:
+        return getattr(self.profile, "r18_retry_limit", R18_RETRY_LIMIT)
+
+    @property
+    def r18_retry_text(self) -> str:
+        return getattr(self.profile, "r18_retry_text", R18_RETRY_TEXT)
+
+    @property
+    def r18_keywords(self) -> tuple[str, ...]:
+        raw = getattr(self.profile, "r18_keywords", None)
+        if raw:
+            parsed = parse_r18_keywords(raw)
+            if parsed:
+                return parsed
+        return R18_KEYWORDS
+
+    def _follow_up(self, slot, text=None):
         try:
-            result = self._cmd("followUp", tabId=slot.tab_id, text=self.profile.followup_text)
+            result = self._cmd("followUp", tabId=slot.tab_id,
+                               text=self.profile.followup_text if text is None else text)
         except BridgeError as e:
             if e.code == "LIMIT":
                 job = slot.job
@@ -438,10 +532,15 @@ class Runner(threading.Thread):
         except (BridgeError, KeyError, ValueError) as e:
             self._fail(slot, "error", f"fetchImage -> {getattr(e, 'code', type(e).__name__)}", close=True)
             return
-        if result.get("count", 1) > 1:
-            self._log(f"{job.tag} -> {result['count']} images returned, saved the first", "WARN")
+        self._save_result(slot, data, result.get("count", 1))
+
+    def _save_result(self, slot, data, count=1):
+        """存 PNG → 寫回 MD「已處理」→ 標完成。網頁與 API 模式共用。"""
+        job = slot.job
+        if count > 1:
+            self._log(f"{job.tag} -> {count} images returned, saved the first", "WARN")
         try:
-            save_png(data, output_path(job))
+            saved_path = save_png(data, output_path(job))
         except ValueError:
             self._fail(slot, "error", "image decode failed")
             return
@@ -458,9 +557,12 @@ class Runner(threading.Thread):
         elapsed = format_elapsed(self.clock() - slot.started_at)
         self._release(slot)
         self._consecutive_failures = 0
+        self._failure_streak = []
+        self._cooldown_used = False
+        self._cooldown_until = None
         self.scheduler.on_done(job.key)
         self._job_event(job, "done")
-        self._log(f"{job.tag} saved, elapsed {elapsed}", "OK")
+        self._log(f"{job.tag} saved as {saved_path.name}, elapsed {elapsed}", "OK")
         try:
             clear_failure(job.out_dir, job.md_path.name, job.tag)  # 以前失敗過、這次成功了
         except OSError as e:

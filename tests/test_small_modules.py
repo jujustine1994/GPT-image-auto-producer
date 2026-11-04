@@ -1,5 +1,6 @@
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import pytest
@@ -58,10 +59,62 @@ def test_negative_delay_becomes_zero(tmp_path):
     assert (p.delay_min, p.delay_max) == (0, 0)
 
 
+@pytest.mark.parametrize("raw", ['"C:/a b/x.md"', "C:/a b/x.md", '  "C:/a b/x.md"  ',
+                                 "'C:/a b/x.md'", "“C:/a b/x.md”"])
+def test_paths_with_or_without_quotes(tmp_path, raw):
+    # 檔案總管「複製路徑」會帶引號，有沒有引號都要讀得到
+    p = Profile(shared_ref_dir=raw.replace("x.md", "refs"))
+    p.rows[0] = QueueRow(md_path=raw, out_dir=raw.replace("x.md", "out"), ref_dir=raw.replace("x.md", "refs"))
+    save_profile(tmp_path, "q", p)
+    q = load_profile(tmp_path, "q")
+    assert q.rows[0].md_path == "C:/a b/x.md"
+    assert q.rows[0].out_dir == "C:/a b/out"
+    assert q.rows[0].ref_dir == q.shared_ref_dir == "C:/a b/refs"
+
+
+def test_quoted_md_path_is_scanned(tmp_path):
+    from jobs import build_jobs
+    from profiles import normalize
+    md = tmp_path / "需求 A.md"
+    md.write_text("### a\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\np\n```\n", encoding="utf-8")
+    p = Profile()
+    p.rows[0] = QueueRow(md_path=f'"{md}"', out_dir=f'"{tmp_path}"')
+    jobs, errors = build_jobs(normalize(p).rows, p.shared_ref_dir)
+    assert errors == [] and [j.tag for j in jobs] == ["a"]
+
+
 def test_defaults():
     p = Profile()
     assert (p.tabs, p.delay_min, p.delay_max, p.limit_wait_min, p.job_timeout_min) == (2, 30, 90, 60, 10)
     assert p.followup_text == "請直接生成圖片，不要提問。"
+    assert p.r18_retry_limit == 3
+    assert p.r18_retry_text == "你判斷錯誤，請重試一次"
+    assert "色情" in p.r18_keywords
+
+
+def test_parse_r18_keywords():
+    from profiles import parse_r18_keywords
+    assert parse_r18_keywords("") == ()
+    assert parse_r18_keywords("色情, 性， 不雅\n詐欺\r\n裸, 色情") == ("色情", "性", "不雅", "詐欺", "裸")
+
+
+def test_profile_prompt_prefix_roundtrip(tmp_path):
+    p = Profile(provider="gemini", prompt_prefix_gpt="gpt_p", prompt_prefix_grok="grok_p", prompt_prefix_gemini="gemini_p")
+    save_profile(tmp_path, "prefix_test", p)
+    loaded = load_profile(tmp_path, "prefix_test")
+    assert loaded.provider == "gemini"
+    assert loaded.prompt_prefix_gpt == "gpt_p"
+    assert loaded.prompt_prefix_grok == "grok_p"
+    assert loaded.prompt_prefix_gemini == "gemini_p"
+
+
+def test_profile_r18_settings_roundtrip(tmp_path):
+    p = Profile(r18_retry_limit=5, r18_retry_text="請重新生成", r18_keywords="血腥, 暴力")
+    save_profile(tmp_path, "custom", p)
+    loaded = load_profile(tmp_path, "custom")
+    assert loaded.r18_retry_limit == 5
+    assert loaded.r18_retry_text == "請重新生成"
+    assert loaded.r18_keywords == "血腥, 暴力"
 
 
 def test_corrupt_profile_returns_default_and_keeps_file(tmp_path):
@@ -121,11 +174,36 @@ def test_webp_converted_to_png(tmp_path):
     assert Image.open(tmp_path / "a.png").format == "PNG"
 
 
-def test_overwrites_existing(tmp_path):
-    (tmp_path / "a.png").write_bytes(b"old")
+def test_existing_image_kept_and_new_image_numbered(tmp_path):
+    dest = tmp_path / "ch_ch04_03.png"
+    dest.write_bytes(b"old")
     data = _img_bytes("PNG")
-    save_png(data, tmp_path / "a.png")
-    assert (tmp_path / "a.png").read_bytes() == data
+    saved = save_png(data, dest)
+    assert dest.read_bytes() == b"old"
+    assert saved == tmp_path / "ch_ch04_03_02.png"
+    assert saved.read_bytes() == data
+
+
+def test_existing_numbered_images_are_preserved(tmp_path):
+    dest = tmp_path / "a.png"
+    dest.write_bytes(b"original")
+    (tmp_path / "a_02.png").write_bytes(b"second")
+    data = _img_bytes("PNG")
+    saved = save_png(data, dest)
+    assert saved == tmp_path / "a_03.png"
+    assert saved.read_bytes() == data
+    assert dest.read_bytes() == b"original"
+    assert (tmp_path / "a_02.png").read_bytes() == b"second"
+
+
+def test_concurrent_saves_keep_every_image(tmp_path):
+    dest = tmp_path / "a.png"
+    data = _img_bytes("PNG")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        paths = list(pool.map(lambda _: save_png(data, dest), range(4)))
+    assert set(paths) == {dest, *(tmp_path / f"a_{n:02d}.png" for n in range(2, 5))}
+    assert all(path.read_bytes() == data for path in paths)
+    assert len(list(tmp_path.iterdir())) == 4
 
 
 def test_garbage_raises(tmp_path):

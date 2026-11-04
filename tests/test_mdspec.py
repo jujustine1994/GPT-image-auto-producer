@@ -56,6 +56,11 @@ def test_cast_codes_and_note():
     assert parse_spec(SAMPLE)[0].cast == ["lido base", "tirana dressed", "enemy dragon"]
 
 
+def test_cast_separators_comma_and_ideographic():
+    text = "### a\n- 出場人物：charA, charB，charC、charD; note\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n"
+    assert parse_spec(text)[0].cast == ["charA", "charB", "charC", "charD"]
+
+
 def test_indented_subitems_not_fields():
     assert "子項" not in parse_spec(SAMPLE)[0].fields
 

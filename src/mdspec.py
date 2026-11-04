@@ -73,12 +73,12 @@ def _scan(lines):
 
 
 def _build(tag, line_no, fields, prompt_lines):
-    cast_raw = fields.get(FIELD_CAST, "").split("；", 1)[0].strip()
+    cast_raw = re.split(r"[；;]", fields.get(FIELD_CAST, ""), maxsplit=1)[0].strip()
     cast_tbd = cast_raw == VALUE_TBD
     if cast_raw in ("", VALUE_NONE, VALUE_TBD):
         cast = None
     else:
-        cast = [c.strip() for c in cast_raw.split("、") if c.strip()]
+        cast = [c.strip() for c in re.split(r"[,，、]", cast_raw) if c.strip()]
     base = fields.get(FIELD_BASE, "").strip()
     return Section(
         tag=tag,

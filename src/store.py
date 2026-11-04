@@ -41,6 +41,11 @@ class Store:
     def stale(self) -> list[str]:
         return [r[0] for r in self.db.execute("SELECT key FROM jobs WHERE status='running' ORDER BY started")]
 
+    def stale_conversations(self) -> dict[str, str]:
+        """上次沒跑完的 key → 對話網址／任務代號（沒有就不列）。"""
+        return {r[0]: r[1] for r in self.db.execute(
+            "SELECT key, conversation_url FROM jobs WHERE status='running' AND conversation_url IS NOT NULL")}
+
     def clear_all_running(self) -> None:
         self.db.execute("DELETE FROM jobs WHERE status='running'")
         self.db.commit()

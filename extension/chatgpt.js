@@ -22,9 +22,9 @@ export const CONFIG = {
   userUnit: '[data-chatgpt-search-unit-key$=":user"]',
   loginButtons: '[data-testid="login-button"], a[href*="/auth/login"]',
   assistantPrefixes: ['ChatGPT 說：', 'ChatGPT said:', 'ChatGPT 說:'],
-  // 拒絕：只要符合任一就判定被拒（不補送）
-  // 「色情」「裸露」：R18 被擋的回覆就算沒寫「違反」也要判成被拒（不放「性」：太常見，會把一般文字回覆誤判）
-  refusePatterns: ['內容政策', '違反', '色情', '裸露','阻擋', '無法協助', '無法產生', '無法生成', '不能協助', '圖像生成失敗', '圖片生成失敗',
+  // 拒絕：符合任一就回報 refused；runner 判定 R18 時最多補送三次。
+  // R18 詞即使沒搭配「違反」也判被拒；不放單字「性」，避免一般文字回覆誤判。
+  refusePatterns: ['內容政策', '違反', '色情', '不雅', '詐欺', '詐騙', '裸', '阻擋', '無法協助', '無法產生', '無法生成', '不能協助', '圖像生成失敗', '圖片生成失敗',
     'content policy', 'violate', "can't help", 'cannot help', "I can't create", "I can't generate", 'unable to generate',
     'Image generation failed'],
   // 產圖額度上限（刻意不含「工作使用量」：Work 額度用完時對話模式仍可產圖）
@@ -86,6 +86,8 @@ export async function pageCommand(cfg, action, args) {
   function editorText() {
     const ed = $(cfg.composer);
     if (!ed) return '';
+    // 直接讀取已渲染的文字；脫離頁面的 clone.innerText 可能把多行串成同一行。
+    if (!$(cfg.toolPill, ed)) return ed.innerText || '';
     const clone = ed.cloneNode(true);
     $$(cfg.toolPill, clone).forEach(x => x.remove());
     return clone.innerText || '';
@@ -156,6 +158,17 @@ export async function pageCommand(cfg, action, args) {
       if (!ed) return {ok: false, reason: 'composer_missing'};
       ed.focus();
       const sel = window.getSelection();
+      // 先清掉草稿，使用瀏覽器編輯指令同步更新編輯器狀態，不能只清 innerHTML。
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const selection = document.createRange();
+        selection.selectNodeContents(ed);
+        sel.removeAllRanges();
+        sel.addRange(selection);
+        document.execCommand('delete', false);
+        await sleep(100);
+        if (!norm(editorText())) break;
+      }
+      if (norm(editorText())) return {ok: false, reason: 'composer_clear_failed'};
       const range = document.createRange();
       range.selectNodeContents(ed);
       range.collapse(false);

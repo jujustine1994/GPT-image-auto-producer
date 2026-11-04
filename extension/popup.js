@@ -1,9 +1,11 @@
 const status = document.getElementById('status');
 const details = document.getElementById('details');
 const version = chrome.runtime.getManifest().version;
+let probeId = 0;
 document.getElementById('version').textContent = `已載入版本 ${version}`;
 
 async function probe() {
+  const id = ++probeId;
   const report = {version, checkedAt: new Date().toISOString()};
   status.textContent = '正在測試本機連線…';
   let stage = 'config';
@@ -27,22 +29,35 @@ async function probe() {
     report.message = error instanceof TypeError ? '連不到本機工具：請確認已雙擊啟動器、工具視窗開著。' : error.message;
   }
   const stored = await chrome.storage.local.get('connectionStatus');
+  if (id !== probeId) return;
   report.background = stored.connectionStatus || null;
   status.textContent = report.message;
   details.value = JSON.stringify(report, null, 2);
 }
 // Native Messaging host (install_native_host.ps1) opens the desktop window; it never starts a task.
 const openStatus = document.getElementById('openStatus');
-document.getElementById('open').addEventListener('click', async () => {
-  openStatus.textContent = '正在開啟…';
+const openButton = document.getElementById('open');
+openButton.addEventListener('click', async () => {
+  ++probeId;
+  openButton.disabled = true;
+  openStatus.textContent = '正在開啟並自動連線…';
+  status.textContent = '等待工具啟動，最多 45 秒…';
   try {
-    const reply = await chrome.runtime.sendNativeMessage('com.cth.gpt_image_producer', {action: 'open'});
-    openStatus.textContent = reply?.ok
-      ? (reply.result === 'focused' ? '工具視窗已經開著，已切到前面。' : '已開啟工具視窗。')
-      : '開啟失敗，請直接雙擊啟動器。';
+    const reply = await chrome.runtime.sendMessage({type: 'open'});
+    if (reply?.ok) {
+      openStatus.textContent = reply.result === 'focused' ? '工具視窗已經開著，已切到前面。' : '已開啟工具視窗。';
+      if (reply.connected) await probe();
+      else status.textContent = '自動連線逾時，請確認工具視窗已開啟，再按「立即連接」。';
+    } else {
+      openStatus.textContent = reply?.code === 'NATIVE_OPEN_FAILED'
+        ? '尚未安裝開啟功能：請執行一次 install_native_host.ps1，或直接雙擊啟動器。'
+        : '開啟失敗，請直接雙擊啟動器。';
+      status.textContent = '尚未連線。';
+    }
   } catch {
-    openStatus.textContent = '尚未安裝開啟功能：請執行一次 install_native_host.ps1，或直接雙擊啟動器。';
-  }
+    openStatus.textContent = '無法聯絡擴充功能背景程式，請重新載入擴充功能後再試。';
+    status.textContent = '尚未連線。';
+  } finally { openButton.disabled = false; }
 });
 document.getElementById('connect').addEventListener('click', probe);
 probe();

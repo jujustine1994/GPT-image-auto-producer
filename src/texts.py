@@ -19,6 +19,8 @@ REASON_TEXT = {
     "base_unknown": "底圖 tag 在這份 MD 找不到",
     "bad_tag": "tag 含檔名不能用的字元（\\ / : * ? \" < > | 或結尾是句點）",
     "done_field_missing": "缺少「- 已處理：」欄位，跑完無法標記",
+    "unchecked": "未勾選，這次不跑",
+    "too_many_refs": "參考圖（含底圖）超過這個 Wiro 模型的上限",
     # 執行結果
     "no_image": "補送後仍沒有出圖",
     "refused": "被 ChatGPT 拒絕",
@@ -45,12 +47,16 @@ NEEDS_USER_TEXT = {
     "mode_switch_missing": "找不到頂部「對話／工作」切換鈕（網頁可能改版）",
     "upload_input_missing": "找不到上傳圖片的位置（網頁可能改版）",
     "composer_mismatch": "prompt 貼上後內容不一致，為避免送錯先停下",
+    "composer_clear_failed": "無法清空輸入框的殘留文字，為避免混入舊內容先停下",
     "send_disabled": "送出鈕一直不能按",
     "tab_lost": "工具開的 ChatGPT 分頁被關掉或導到別的網址",
     "writeback_failed": "圖片存檔或寫回 MD 失敗（檔案可能被其他程式鎖住）",
     "extension_unreachable": "連不到 Chrome 擴充功能：請確認 Chrome 開著、擴充功能已載入",
     "open_tab_failed": "擴充功能無法開啟 ChatGPT 視窗",
-    "consecutive_failures": "連續 3 張被拒或沒出圖，先停下來確認（可能是額度用完但工具沒認出來）",
+    "consecutive_failures": "休息 10 分鐘重送後，仍連續 3 張被拒或沒出圖，先停下來確認（可能是額度用完但工具沒認出來）",
+    "wiro_auth": "Wiro API key 無效或沒有權限，請確認上方 API key 後按「繼續」",
+    "wiro_balance": "Wiro 帳戶餘額不足，加值後按「繼續」",
+    "wiro_budget": "已達本輪 Wiro 花費上限；要繼續就調高上限（或設 0 不限）再按「繼續」",
     "needs_user": "需要你處理",
 }
 

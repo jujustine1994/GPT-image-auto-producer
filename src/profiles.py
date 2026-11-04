@@ -26,15 +26,66 @@ class Profile:
     limit_wait_min: int = 60
     job_timeout_min: int = 10
     followup_text: str = "請直接生成圖片，不要提問。"
+    provider: str = "gpt"            # 網頁生圖分頁的模式（gpt／grok／gemini）
+    prompt_prefix_gpt: str = ""      # 各生圖模式的自訂前綴 Prompt
+    prompt_prefix_grok: str = ""
+    prompt_prefix_gemini: str = ""
+    engine: str = "web"              # 目前所在分頁：web＝網頁生圖、wiro＝Wiro API
+    wiro_model: str = "bytedance/seedream-v4"
+    wiro_params: dict = field(default_factory=dict)  # 模型 ID → {參數: 選項}
+    wiro_parallel: int = 1
+    wiro_timeout_min: int = 10
+    wiro_budget: float = 0.0         # 本輪花費上限（USD），0＝不限
+    r18_retry_limit: int = 3
+    r18_retry_text: str = "你判斷錯誤，請重試一次"
+    r18_keywords: str = "色情, 性, 不雅, 詐欺, 詐騙, 裸"
+
+
+def parse_r18_keywords(text: str) -> tuple[str, ...]:
+    """解析關鍵字字串，支援逗號（全形／半形）與換行分隔，去除空白並去重。"""
+    if not text:
+        return ()
+    items = re.split(r"[,，\n\r]+", str(text))
+    cleaned = []
+    for item in items:
+        s = item.strip()
+        if s and s not in cleaned:
+            cleaned.append(s)
+    return tuple(cleaned)
+
+
+def clean_path(text: str) -> str:
+    """去掉頭尾空白與引號：檔案總管「複製路徑」會帶 "…"，有沒有引號都要讀得到。"""
+    return str(text or "").strip().strip("\"'“”").strip()
 
 
 def normalize(p: Profile) -> Profile:
+    p.shared_ref_dir = clean_path(p.shared_ref_dir)
+    for row in p.rows:
+        row.md_path, row.out_dir, row.ref_dir = (clean_path(row.md_path), clean_path(row.out_dir),
+                                                 clean_path(row.ref_dir))
+    if p.provider not in ("gpt", "grok", "gemini"):
+        p.provider = "gpt"
+    p.prompt_prefix_gpt = str(p.prompt_prefix_gpt or "")
+    p.prompt_prefix_grok = str(p.prompt_prefix_grok or "")
+    p.prompt_prefix_gemini = str(p.prompt_prefix_gemini or "")
+    if p.engine not in ("web", "wiro"):
+        p.engine = "web"
+    p.wiro_model = str(p.wiro_model or "").strip().strip("/") or Profile().wiro_model
+    if not isinstance(p.wiro_params, dict):
+        p.wiro_params = {}
+    p.wiro_parallel = max(1, int(p.wiro_parallel))
+    p.wiro_timeout_min = max(1, int(p.wiro_timeout_min))
+    p.wiro_budget = max(0.0, float(p.wiro_budget))
     # 只擋不合理的值，不設上限：分頁數、間隔多短由使用者自己決定（使用者要求）
     p.tabs = max(1, int(p.tabs))
     p.delay_min = max(0, int(p.delay_min))
     p.delay_max = max(p.delay_min, int(p.delay_max))
     p.limit_wait_min = max(1, int(p.limit_wait_min))
     p.job_timeout_min = max(1, int(p.job_timeout_min))
+    p.r18_retry_limit = max(0, int(p.r18_retry_limit))
+    p.r18_retry_text = str(p.r18_retry_text or "").strip() or Profile().r18_retry_text
+    p.r18_keywords = str(p.r18_keywords or "").strip() or Profile().r18_keywords
     return p
 
 

@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local prompt editor regression test</title>
+<div id="history">Existing conversation stays intact.</div>
+<form>
+  <div id="attachment">Reference image stays attached.</div>
+  <div class="ProseMirror" contenteditable="true" style="white-space: pre-wrap"></div>
+</form>
+<pre id="results">pending</pre>
+<script type="module">
+import {CONFIG, pageCommand} from '../extension/chatgpt.js';
+const editor = document.querySelector('.ProseMirror');
+const results = [];
+let beforePaste;
+let pasteCount = 0;
+editor.addEventListener('paste', event => {
+  event.preventDefault();
+  beforePaste = editor.innerText;
+  pasteCount++;
+  document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
+});
+const check = (condition, message) => {if (!condition) throw new Error(message);};
+async function run(name, fn) {
+  try {await fn(); results.push({name, passed: true});}
+  catch (error) {results.push({name, passed: false, error: error.message});}
+}
+await run('replace existing draft with multiline prompt', async () => {
+  editor.innerText = 'Old unfinished draft';
+  const reply = await pageCommand(CONFIG, 'insertPrompt', {text: 'New prompt\nSecond line'});
+  check(reply.ok, 'prompt did not match: ' + JSON.stringify({reply, html: editor.innerHTML, text: editor.innerText}));
+  check(!beforePaste.trim(), 'old draft was still present before paste');
+  check(editor.innerText.includes('New prompt') && !editor.innerText.includes('Old'), 'old draft survived');
+});
+await run('followup replaces draft without deleting history or attachments', async () => {
+  editor.innerText = 'Another unfinished draft';
+  const reply = await pageCommand(CONFIG, 'insertPrompt', {text: 'Retry this image'});
+  check(reply.ok && editor.innerText === 'Retry this image', 'followup was appended');
+  check(document.getElementById('history').textContent === 'Existing conversation stays intact.', 'history changed');
+  check(document.getElementById('attachment').textContent === 'Reference image stays attached.', 'attachment changed');
+});
+await run('failed clearing never pastes a new prompt', async () => {
+  editor.innerText = 'Draft that cannot be cleared';
+  const count = pasteCount;
+  const exec = document.execCommand.bind(document);
+  document.execCommand = (command, ...args) => command === 'delete' ? false : exec(command, ...args);
+  try {
+    const reply = await pageCommand(CONFIG, 'insertPrompt', {text: 'Must not be pasted'});
+    check(!reply.ok && reply.reason === 'composer_clear_failed', 'failed clearing was not reported');
+    check(pasteCount === count, 'new prompt was pasted despite failed clearing');
+    check(editor.innerText === 'Draft that cannot be cleared', 'draft unexpectedly changed');
+  } finally {document.execCommand = exec;}
+});
+await run('empty editor still accepts a prompt', async () => {
+  editor.innerText = '';
+  const reply = await pageCommand(CONFIG, 'insertPrompt', {text: 'Fresh prompt'});
+  check(reply.ok && editor.innerText === 'Fresh prompt', 'empty editor insertion failed');
+});
+document.getElementById('results').textContent = JSON.stringify(results);
+</script>

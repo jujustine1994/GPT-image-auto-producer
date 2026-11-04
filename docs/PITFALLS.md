@@ -1,5 +1,10 @@
 # PITFALLS
 
+## P7: 輸入框殘留草稿與多行比對（2026-10-25 本機 Chrome 重現）
+- **問題**：貼上前只把游標移到最後，舊草稿會與新 prompt 串在一起；另有未掛載頁面的 `clone.innerText` 把 `New prompt<div>Second line</div>` 讀成 `New promptSecond line`，造成多行比對誤報。
+- **解法**：選取輸入框全部內容，以 `document.execCommand('delete')` 清除並確認空白，再貼入新文字；不要直接改 `innerHTML`，以免編輯器狀態未同步。一般無工具標籤的輸入框直接讀實際 `innerText`，保留區塊換行。
+- **驗證範圍**：`tests/prompt_editor_fixture.html` 以獨立無頭 Chrome 設定檔測試，未實測登入的 ChatGPT／ProseMirror；原有工具標籤分支維持既有去標籤讀取方式。
+
 ## P1: ChatGPT 頁面元素（2026-10-20 實測，zh-TW 介面，Plus 帳號）
 - **問題**：ChatGPT 改版頻繁、aria-label 會跟介面語言變
 - **解法**：所有定位集中在 `extension/chatgpt.js` 的 `CONFIG`。實測結果：

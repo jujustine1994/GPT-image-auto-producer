@@ -6,6 +6,8 @@ const BASE = 'https://chatgpt.com';
 const MARKER_KEY = 'gip-owned';
 const DIRECT_OPS = new Set(['ping', 'status', 'fetchImage']);  // 結果大或可重做，不進 storage.session
 let polling = false;
+let lastConnectedAt = 0;
+let opening = null;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const fail = (code, message) => { const error = new Error(message || code); error.code = code; throw error; };
 
@@ -220,6 +222,7 @@ export async function poll() {
         error.code = response.status === 403 ? 'authentication_failed' : 'connection_failed';
         throw error;
       }
+      lastConnectedAt = Date.now();
       await chrome.storage.local.set({connectionStatus: {state: 'connected', checkedAt: new Date().toISOString(),
         version: chrome.runtime.getManifest().version}});
       const {command} = await response.json();
@@ -243,11 +246,30 @@ export async function poll() {
   } finally { polling = false; }
 }
 
+async function openAndConnect() {
+  const reply = await chrome.runtime.sendNativeMessage('com.cth.gpt_image_producer', {action: 'open'});
+  if (!reply?.ok) return reply || {ok: false};
+  // 由背景 worker 等待工具啟動，不依賴 popup 存活，也不必等下一次 30 秒 alarm。
+  const startedAt = Date.now();
+  const deadline = startedAt + 45000;
+  while (Date.now() < deadline) {
+    poll();
+    await sleep(500);
+    if (lastConnectedAt >= startedAt) return {...reply, connected: true};
+  }
+  return {...reply, connected: false};
+}
+
 const installAlarm = () => chrome.alarms.create('gip-poll', {periodInMinutes: 0.5});
 chrome.runtime.onInstalled.addListener(() => { installAlarm(); poll(); });
 chrome.runtime.onStartup.addListener(() => { installAlarm(); poll(); });
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'gip-poll') poll(); });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id === chrome.runtime.id && message?.type === 'open') {
+    if (!opening) opening = openAndConnect().finally(() => { opening = null; });
+    opening.then(respond, () => respond({ok: false, code: 'NATIVE_OPEN_FAILED'}));
+    return true;
+  }
   if (sender.id === chrome.runtime.id && message?.type === 'connect') { poll(); respond({ok: true}); }
 });
 installAlarm();
