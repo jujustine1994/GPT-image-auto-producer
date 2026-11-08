@@ -272,6 +272,15 @@ def test_refusal_is_recorded_without_retry(tmp_path):
     rows = read_failures(out)
     assert rows[0]["reason"] == "被 ChatGPT 拒絕" or "拒絕" in rows[0]["reason"]
     assert "nsfw" in rows[0]["reply"]
+    assert "- 失敗次數：1\n" in md.read_text(encoding="utf-8")
+
+
+def test_wiro_failure_threshold_blocks_dispatch(tmp_path):
+    client = FakeClient()
+    body = section("a").replace("- 已處理：\n", "- 已處理：\n- 失敗次數：3\n")
+    r, events, md, out, *_ = make(tmp_path, body, client)
+    r.run()
+    assert client.runs == []
 
 
 def test_concurrency_limit_waits_then_resends(tmp_path):
@@ -325,8 +334,8 @@ def test_too_many_refs_fails_before_sending(tmp_path):
     import jobs as jobs_mod
     original = jobs_mod.build_jobs
 
-    def many(rows, shared):
-        js, errs = original(rows, shared)
+    def many(rows, shared, failure_limit=3, provider="gpt"):
+        js, errs = original(rows, shared, failure_limit, provider)
         for j in js:
             j.images = [out / f"x{i}.png" for i in range(11)]
         return js, errs
@@ -338,6 +347,7 @@ def test_too_many_refs_fails_before_sending(tmp_path):
         runner_mod.build_jobs = original
     assert client.runs == []
     assert [e[3] for e in drain(events) if e[0] == "job" and e[2] == "failed"] == ["too_many_refs"]
+    assert "失敗次數" not in md.read_text(encoding="utf-8")
 
 
 def test_task_from_closed_session_is_collected_not_resent(tmp_path):

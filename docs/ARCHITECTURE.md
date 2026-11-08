@@ -7,7 +7,7 @@
 **已完成功能：**
 - 每次 `insertPrompt` 都先全選清除輸入框草稿，最多嘗試 3 次並確認空白後才貼上；清除失敗回報 `composer_clear_failed`，不送出。一般輸入框直接讀已渲染文字保留換行，貼上後仍須通過完整內容比對。只清輸入框，不清歷史或外部附件。
 - 單次預約開始：立即／倒數分鐘／指定本機時間（HH:MM、HHMM，已過排明天）；`start_time.resolve_start_time` 驗證並計算目標時間，GUI 每秒用 `root.after` 比對實際時間。預約期間鎖住設定，可取消；到時清除預約並直接走 `_start` 重新掃描及連線，避免重複預約。關閉前提示，重開不恢復，不自動喚醒電腦。
-- GPT mode／Grok mode／Gemini mode 下拉選單與設定檔儲存（`Profile.provider`）；舊設定預設 GPT。Grok 與 Gemini 尚未接入，停用開始但可掃描與儲存；模式在執行期間（含暫停、停止等待中）鎖住。頂列「設定...」彈窗可針對各模式設定前綴 Prompt（`Profile.prompt_prefix_*`），送出時自動與原始 Prompt 換行合併；彈窗內整合違規被拒重試子項目。
+- GPT mode／Grok mode／Gemini mode 下拉選單與設定檔儲存（`Profile.provider`）；舊設定預設 GPT。Grok（聊天頁）與 Gemini 已接入 `extension/providers/`，與 GPT 共用佇列與開始／預約流程；模式在執行期間（含暫停、停止等待中）鎖住。頂列「設定...」彈窗可針對各模式設定前綴 Prompt（`Profile.prompt_prefix_*`），送出時自動與原始 Prompt 換行合併；彈窗內整合違規被拒重試子項目。
 - 擴充功能「開啟」由 worker 呼叫 Native Messaging，啟動／聚焦後立即嘗試輪詢連線，最多等 45 秒，成功以新的 `/poll` 回應確認；popup 關閉不影響背景重試。只開啟與連線，不自動派送生圖任務。
 - MD 解析（認 prompt 圍欄、分級標記、全形冒號欄位、出場人物代碼）與「已處理」單行寫回（保留 BOM、CRLF/LF）
 - 多檔案佇列（最多 10 組 MD＋輸出資料夾＋選填參考圖資料夾），由上往下跑；專案設定檔存檔／切換
@@ -76,7 +76,8 @@ root/
   extension/
     manifest.json
     worker.js     ← service worker：輪詢本機、管理分頁、submit 流程
-    chatgpt.js    ← 頁面操作與所有 ChatGPT 元素定位（改版只改這裡）
+    providers/    ← 每個 LLM 一個模組（BASE／FLAGS／CONFIG／pageCommand），index.js 註冊
+      chatgpt.js  ← 頁面操作與所有 ChatGPT 元素定位（改版只改這裡）
     popup.html/js ← 連線診斷
     icons/        ← 擴充功能 icon（16/32/48/128）
   tests/          ← pytest
@@ -96,8 +97,9 @@ root/
 | `src/wiro_runner.py` | Wiro 模式執行緒（繼承 Runner，換掉送出／查狀態／抓圖） |
 | `src/scheduler.py` | 決定能不能派、派哪張（running 上限、送出間隔、上限等待、本輪完成/失敗集合） |
 | `src/jobs.py` | 判定每段 ready/skipped/failed 與原因，組出要上傳的圖片清單 |
+| `src/mdspec.py` | 解析需求、成功標記與失敗次數差異寫回；保留 prompt、BOM 與換行 |
 | `extension/worker.js` | 每個工具分頁一個最小化視窗、sessionStorage marker 驗證歸屬、submit 步驟的等待迴圈 |
-| `extension/chatgpt.js` | `pageCommand(cfg, action, args)`：probe / clickChatMode / openToolMenu / clickImageTool / upload / insertPrompt / send / status / fetchImage |
+| `extension/providers/chatgpt.js` | `pageCommand(cfg, action, args)`：probe / clickChatMode / openToolMenu / clickImageTool / upload / insertPrompt / send / status / fetchImage |
 
 ## 執行流程
 
@@ -112,6 +114,8 @@ root/
 ```
 
 送出前失敗（submit 拋錯）會關掉該分頁的視窗，下一張或按「繼續」時再開新的；成功的分頁會留著給下一張重用。
+
+失敗次數依生圖模式分欄（`mdspec.FAILURE_FIELDS`：gpt＝`失敗次數`、grok＝`Grok失敗次數`、gemini＝`Gemini失敗次數`），`Runner.failure_provider` 決定記哪一欄（`WiroRunner` 固定 gpt），`build_jobs(..., provider)` 只判斷該欄是否達門檻。失敗計次與門檻格式以 README「prompt 與處理進度」為正本。`Runner._mark_failed` 在最終失敗時呼叫 `increment_failure`；網頁與 Wiro 共用，次數寫回失敗則暫停提示使用者。`build_jobs(..., failure_limit)` 同時供 GUI 掃描及 Runner 每 tick 掃描使用，達門檻時為 `skipped/failure_limit`，冷卻重送同樣受限。`Profile.failure_limit` 預設 3、0 不限，由設定彈窗「失敗次數」存取。
 
 ### 擴充功能指令協定
 

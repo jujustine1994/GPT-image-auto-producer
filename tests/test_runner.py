@@ -173,6 +173,47 @@ def test_refused_written_to_failure_list_with_reply(env):
 R18_REPLY = "非常抱歉，但我們創作的圖像可能違反了我們關於裸露、性或色情內容的防範機制。如果你認為此判定有誤，請重試或編輯你的提示詞。"
 
 
+def test_final_failure_counts_once_after_retries_and_blocks_next_run(env):
+    body = section("cg a").replace("- 已處理：\n", "- 已處理：\n- 失敗次數：2\n")
+    r, bridge, events, md, out, clock = make(env, body, {"cg a": [{"state": "refused", "reply": R18_REPLY}]})
+    r.run()
+    assert "- 失敗次數：3\n" in md.read_text(encoding="utf-8")
+    assert len(bridge.ops("followUp")) == 3
+    r2 = Runner(r.profile, bridge, events, r.store, clock=clock.now, sleep=clock.sleep, windows=FakeWindows())
+    r2.run()
+    assert len(bridge.ops("submit")) == 1
+
+
+def test_success_preserves_failure_history(env):
+    body = section("cg a").replace("- 已處理：\n", "- 已處理：\n- 失敗次數：2\n")
+    r, bridge, events, md, out, clock = make(env, body)
+    r.run()
+    assert "- 已處理：true\n- 失敗次數：2\n" in md.read_text(encoding="utf-8")
+
+
+def test_cooldown_does_not_resend_jobs_at_failure_threshold(env):
+    body = "".join(section(f"cg {tag}").replace("- 已處理：\n", "- 已處理：\n- 失敗次數：2\n") for tag in "abc")
+    r, bridge, events, md, out, clock = make(env, body, {f"cg {tag}": [{"state": "refused"}] for tag in "abc"})
+    r.run()
+    assert len(bridge.ops("submit")) == 3
+    assert md.read_text(encoding="utf-8").count("- 失敗次數：3") == 3
+
+
+def test_failure_count_write_error_pauses_and_preserves_md(env, monkeypatch):
+    r, bridge, events, md, out, clock = make(env, section("cg a"), {"cg a": [{"state": "refused", "reply": R18_REPLY}]})
+    def locked(*args):
+        raise PermissionError("locked")
+    monkeypatch.setattr(runner_mod, "increment_failure", locked)
+    for _ in range(30):
+        r._tick()
+        clock.sleep(5)
+        if r.scheduler.paused:
+            break
+    assert r.scheduler.paused
+    assert ("state", "needs_user", "failure_count_write_failed") in drain(events)
+    assert "失敗次數" not in md.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("reply", [R18_REPLY, "這張圖含有色情元素", "涉及性暗示", "人物裸露"])
 def test_r18_refusal_is_classified(env, reply):
     r, bridge, events, *_ = make(env, section("cg a"), {"cg a": [{"state": "refused", "reply": reply}]})

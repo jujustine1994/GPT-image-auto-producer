@@ -2,6 +2,51 @@ import pytest
 
 from mdspec import SpecError, mark_done, md_skip_reason, parse_spec
 
+
+def test_failure_increment_preserves_bytes_and_prompt(tmp_path):
+    from mdspec import increment_failure
+    path = tmp_path / "cg.md"
+    raw = b"\xef\xbb\xbf" + "### a\r\n- 已處理：\r\n\r\n```prompt\r\n- 失敗次數：99\r\n```\r\n### b\r\n- 已處理：\r\n".encode()
+    path.write_bytes(raw)
+    assert increment_failure(path, "a") == 1
+    expected = raw.replace("- 已處理：\r\n".encode(), "- 已處理：\r\n- 失敗次數：1\r\n".encode(), 1)
+    assert path.read_bytes() == expected
+    assert increment_failure(path, "a") == 2
+    assert path.read_bytes() == expected.replace("- 失敗次數：1".encode(), "- 失敗次數：2".encode())
+
+
+def test_failure_counts_are_tracked_per_provider(tmp_path):
+    from mdspec import failure_count, increment_failure
+    path = tmp_path / "cg.md"
+    path.write_bytes("### a\n- 已處理：\n- 失敗次數：2\n- 狀態：定稿\n".encode())
+    assert increment_failure(path, "a", "grok") == 1
+    assert increment_failure(path, "a", "grok") == 2
+    assert increment_failure(path, "a", "gemini") == 1
+    assert increment_failure(path, "a") == 3  # GPT 沿用舊欄位
+    text = path.read_text(encoding="utf-8")
+    assert text == "### a\n- 已處理：\n- 失敗次數：3\n- Grok失敗次數：2\n- Gemini失敗次數：1\n- 狀態：定稿\n"
+    s = parse_spec(text)[0]
+    assert (failure_count(s), failure_count(s, "grok"), failure_count(s, "gemini")) == (3, 2, 1)
+
+
+def test_failure_limit_only_looks_at_current_provider():
+    s = parse_spec("### a\n- 已處理：\n- 失敗次數：5\n- Grok失敗次數：1\n\n```prompt\nx\n```\n")[0]
+    assert md_skip_reason(s, 3) == "failure_limit"
+    assert md_skip_reason(s, 3, "gpt") == "failure_limit"
+    assert md_skip_reason(s, 3, "grok") is None
+    assert md_skip_reason(s, 3, "gemini") is None
+
+
+@pytest.mark.parametrize("value", ["-1", "abc", "1.5"])
+def test_invalid_failure_count_is_not_overwritten(tmp_path, value):
+    from mdspec import increment_failure
+    path = tmp_path / "cg.md"
+    raw = f"### a\n- 已處理：\n- 失敗次數：{value}\n".encode()
+    path.write_bytes(raw)
+    with pytest.raises(SpecError):
+        increment_failure(path, "a")
+    assert path.read_bytes() == raw
+
 SAMPLE = """# 生圖需求
 
 - 出場人物：header should be ignored

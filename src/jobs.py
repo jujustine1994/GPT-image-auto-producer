@@ -8,14 +8,14 @@ from pathlib import Path
 
 import re
 
-from mdspec import FIELD_DONE, SpecError, md_skip_reason, parse_spec
+from mdspec import FIELD_DONE, SpecError, failure_count, md_skip_reason, parse_spec
 
 READY = "ready"
 SKIPPED = "skipped"
 FAILED = "failed"
 UNCHECKED = "unchecked"  # 狀態清單取消勾選
 
-JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_tag", "done_field_missing", "unchecked")
+JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_tag", "done_field_missing", "unchecked", "invalid_failure_count")
 _BAD_TAG = re.compile(r'[\\/:*?"<>|]')
 ROW_ERRORS = ("md_missing", "md_unreadable", "duplicate_tag", "out_missing", "ref_missing")
 REF_EXTS = (".png", ".jpg", ".webp")
@@ -65,7 +65,7 @@ def find_ref(ref_dir: Path, code: str) -> Path | None:
     return None
 
 
-def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
+def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str, failure_limit: int, provider: str = "gpt"):
     md = Path(row.md_path)
     if not md.is_file():
         return [], "md_missing"
@@ -80,7 +80,14 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
         return [], "out_missing"
     ref_raw = row.ref_dir or shared_ref_dir
     ref = Path(ref_raw) if ref_raw else None
-    needs_ref = any(s.cast and md_skip_reason(s) is None for s in sections)
+    def skip_reason(s):
+        try:
+            failure_count(s, provider)
+            return md_skip_reason(s, failure_limit, provider)
+        except SpecError:
+            return "invalid_failure_count"
+
+    needs_ref = any(s.cast and skip_reason(s) is None for s in sections)
     if needs_ref and (ref is None or not ref.is_dir()):
         return [], "ref_missing"
 
@@ -89,9 +96,9 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str):
     for s in sections:
         job = Job(row_index=index, md_path=md, out_dir=out, tag=s.tag, prompt=s.prompt)
         jobs.append(job)
-        reason = md_skip_reason(s)
+        reason = skip_reason(s)
         if reason:
-            job.status, job.reason = SKIPPED, reason
+            job.status, job.reason = (FAILED if reason == "invalid_failure_count" else SKIPPED), reason
             continue
         # 送出前就攔下：生完圖才發現存不了檔或寫不回 MD，會每輪重產燒額度
         if _BAD_TAG.search(s.tag) or s.tag.rstrip(" .") != s.tag:
@@ -136,12 +143,13 @@ def apply_selection(jobs: list[Job], excluded) -> list[Job]:
     return result
 
 
-def build_jobs(rows: list[QueueRow], shared_ref_dir: str) -> tuple[list[Job], list[str]]:
+def build_jobs(rows: list[QueueRow], shared_ref_dir: str, failure_limit: int = 3,
+               provider: str = "gpt") -> tuple[list[Job], list[str]]:
     jobs, errors = [], []
     for i, row in enumerate(rows):
         if not row.enabled or not row.md_path.strip():
             continue
-        row_jobs, error = _row_jobs(i, row, shared_ref_dir)
+        row_jobs, error = _row_jobs(i, row, shared_ref_dir, failure_limit, provider)
         if error:
             errors.append(f"row {i + 1}: row_error:{error}")
         jobs.extend(row_jobs)

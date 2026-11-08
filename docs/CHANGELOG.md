@@ -1,5 +1,31 @@
 # CHANGELOG
 
+## 2026-11-08 — 提交前驗證
+
+- 整理提交 Grok／Gemini provider 接入與各模型失敗計次的既有變更。
+- 本次驗證：完整 pytest 270 項、Node.js 連線與 provider 測試 7 項通過；`git diff --check` 通過。Python 測試於沙箱內受暫存目錄權限阻擋，改以獲准的沙箱外執行完成。
+- 本次未重跑啟動器、乾淨解壓縮安裝、瀏覽器測試頁或真實生圖；尚未發布。README 的 Grok／Gemini 尚未開放描述需在 Release 前更新。
+
+## 2026-11-07 — 擴充功能改成每個 LLM 一個模組，接入 Grok（聊天頁）與 Gemini
+
+- 擴充功能重構：`extension/chatgpt.js` 搬到 `extension/providers/chatgpt.js`，新增 `providers/index.js` 註冊表與 `grok.js`、`gemini.js`；每個模組匯出 `BASE`、`FLAGS`、`CONFIG`、`pageCommand`。`worker.js` 改成依分頁記錄的 provider 查表，`openTab` 帶 `provider`（沒帶＝`gpt`），切「對話」模式只在 `chatModeSwitch` 旗標為真時執行；ChatGPT 行為不變。Python 端 `Runner` 開分頁時傳 `profile.provider`。
+- Grok（聊天頁，不走 /imagine）：沿用 ProseMirror 貼上輸入與 `form button[type=submit]`；生成中以送出鈕 aria「停止模型響應」判斷；成品 `img[src*="/generated/"]`（assets.grok.com，頁面內可 fetch，JPEG）；助理訊息以 `[data-testid="assistant-message"]` 分辨。
+- Gemini：Quill 輸入框貼上無效，改 `execCommand('insertText')`；上傳要先點「上傳與工具」才出現 `input[accept^="image/"]`；畫面上的圖只是 1024×572 縮圖，改點「下載原尺寸」取 2752×1536 原圖：點之前 hook `window.fetch` 複製 `rd-gg-dl` 回應，並用 `MutationObserver` 移除頁面最後插入的 `data:` iframe（它會觸發瀏覽器下載與「詢問儲存位置」對話框），所以不真的下載、不動使用者 Chrome 設定。`fetchImage` 對此站台拆成 `fetchStart`／`fetchPoll`，由 worker 輪詢最多 45 秒。
+- GUI 解除 Grok／Gemini 的「開始」與預約鎖。
+- `manifest.json` 的 `host_permissions` 補上 `https://grok.com/*`、`https://gemini.google.com/*`（原本只有 chatgpt.com，extension 在這兩站 `executeScript` 會被拒，回報 `EXTENSION_ERROR`／`open_tab_failed`）。
+- Grok 縮小視窗時頁面不會把生成的圖渲染進 DOM（回覆只剩「Grok／運作了 Ns」，`/generated/` 圖片元素不存在；覆寫 `document.hidden` 無效、等 10 分鐘也沒有）。對策：`status` 在這種「只剩標籤」狀態回 `waitingImage`，Runner 每 30 秒（`RELOAD_AFTER`）對該分頁下新的 `reload` 指令重新整理，重新載入後圖片就會出現再正常存檔；不再誤送追問。
+- Grok `insertPrompt` 先等輸入框出現（最多 8 秒），貼上後內容對不上就清掉重貼（最多 5 次）；曾因分頁剛載完貼上被吞而回 `composer_mismatch` 導致暫停。
+- 失敗次數分模型：MD 新增 `Grok失敗次數`、`Gemini失敗次數` 欄位（一模型一行，省略＝0），原 `失敗次數` 歸 GPT／Wiro、舊檔相容；`increment_failure`／`failure_count`／`md_skip_reason`／`build_jobs` 帶 `provider`，跳過門檻只看目前模式的次數；新欄位插在既有失敗次數欄位後面。Grok 被審核擋的訊息（「我們無法生成此圖片／你的想法未通过审核」）加入被拒關鍵字。pytest 270 項。
+- 實機驗收（headless Runner＋真正的擴充功能＋縮小視窗，`test_run/test.md` 2 張）：Gemini 2/2（2752×1536、帶參考圖 2048×2048，約 38 秒／張，MD 寫回、無下載對話框）；Grok 2/2（約 1 分鐘／張，1168×784、784×1168，其中一張重新整理後取得）。Grok 偶爾回「此模型暫時無法使用，請嘗試其他模型。」（帶參考圖那張遇過一次，重跑成功），目前被當一般文字、追問後判 `no_image`。
+- 驗證：Python 268 項、JS 7 項（連線 4＋新增 `tests/test_providers.mjs` 3）通過。以瀏覽器把兩個 `pageCommand` 實際貼進頁面跑通：Grok 的 probe／多行輸入／送出／status／fetchImage；Gemini 的 probe／上傳參考圖／多行輸入／送出／status／原圖擷取（約 10 秒、2.4MB）。**未實測**：經由真正的擴充功能＋最小化視窗＋工具端的完整流程、Grok 上傳後生圖、Grok 與 Gemini 的拒絕／額度上限文字（目前用通用關鍵字）、Grok 一次回傳多張時的選圖（目前取第一張）、`tests/prompt_editor_fixture.html` 無頭 Chrome 測試。
+
+## 2026-11-05 — MD 累計失敗次數與設定跳過門檻
+
+- 需求 MD 支援「失敗次數」欄位；省略或留空視為 0，最終失敗加 1，舊檔自動補欄位；同次任務補送／R18 重試只算一次，成功保留歷史。差異寫回保留 prompt、BOM 與換行；錯誤值阻擋派送，次數寫回失敗則暫停提示。
+- 設定彈窗新增「失敗次數」頁籤，累計達 N 次跳過，預設 3、0 不限，隨專案設定保存。GUI 掃描、網頁 Runner、Wiro 與冷卻重送共用判定；既有設定無新欄位時採預設值。
+- 依 `art_sources/cg/_失敗清單.md` 的 MD 檔名與 tag 精確比對，僅對未完成且沒有計次欄位的需求回填 1：`cg.md` 15 張、`external ai/cg_nsfw_light.md` 26 張，共 41 張。清單只保留最新一列，1 表示至少失敗過一次，不代表完整歷史；已完成及既有欄位保留。逐位元組確認除新增欄位外內容不變，再次比對無待回填項目。
+- 驗證：完整 pytest 268 項通過；隔離設定實際開啟失敗次數頁、檢查截圖版面，並以 Tk 按鈕操作驗證設定儲存回讀及掃描套用。未連線 ChatGPT／Wiro 或送出真實生成請求；啟動器未改、未重跑實機生圖。
+
 ## 2026-11-04 — 頂列設定彈窗、模型專屬前綴 Prompt 與 Gemini mode
 
 - 原節奏區塊「被拒重試設定...」移至頂列「需求格式說明」旁，改名為「設定...」；點擊開啟多頁籤設定彈窗，原按鈕位置移除以釋出畫面空間。

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 const source = fs.readFileSync(new URL('../extension/worker.js', import.meta.url), 'utf8')
-  .replace("'./chatgpt.js'", JSON.stringify(new URL('../extension/chatgpt.js', import.meta.url).href));
+  .replace("'./providers/index.js'", JSON.stringify(new URL('../extension/providers/index.js', import.meta.url).href));
 
 async function openFromExtension(t, {readyAfter = 0, nativeReply = {ok: true, result: 'launched'}, nativeError = false} = {}) {
   let now = 1000;

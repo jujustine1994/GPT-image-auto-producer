@@ -14,6 +14,8 @@ REASON_TEXT = {
     "pending_review": "狀態待審",
     "empty_prompt": "prompt 是空的",
     "cast_tbd": "出場人物待填",
+    "failure_limit": "累計失敗次數已達設定門檻",
+    "invalid_failure_count": "失敗次數須為 0 或正整數，請檢查 MD",
     # 檔案層級
     "base_missing": "底圖還沒生出來",
     "base_unknown": "底圖 tag 在這份 MD 找不到",
@@ -58,6 +60,7 @@ NEEDS_USER_TEXT = {
     "wiro_balance": "Wiro 帳戶餘額不足，加值後按「繼續」",
     "wiro_budget": "已達本輪 Wiro 花費上限；要繼續就調高上限（或設 0 不限）再按「繼續」",
     "needs_user": "需要你處理",
+    "failure_count_write_failed": "失敗次數無法寫回 MD，請確認檔案可寫入後按「繼續」",
 }
 
 STATE_TEXT = {

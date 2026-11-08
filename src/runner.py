@@ -19,7 +19,7 @@ from imaging import save_png
 from jobs import apply_selection, build_jobs, job_key, output_path
 from limits import parse_reset_time
 from logger import _write_log, _write_log_header, format_elapsed
-from mdspec import SpecError, mark_done
+from mdspec import SpecError, increment_failure, mark_done
 from profiles import parse_r18_keywords
 from scheduler import Scheduler
 
@@ -35,7 +35,8 @@ CONSECUTIVE_FAILURE_LIMIT = 3
 FAILURE_COOLDOWN = 600  # 連續失敗第一次先休息 10 分鐘再重送（實務上多半是短時間額度用完）
 TICK = 2.0
 STATUS_EVERY = 5.0
-TIMEOUTS = {"openTab": 60, "submit": 240, "followUp": 120, "status": 20, "fetchImage": 60,
+RELOAD_AFTER = 30  # 頁面已回覆（不在生成中）但圖片沒渲染（例如 Grok 縮小視窗）時，每隔這麼多秒重新整理分頁一次
+TIMEOUTS = {"reload": 60, "openTab": 60, "submit": 240, "followUp": 120, "status": 20, "fetchImage": 60,
             "closeTab": 30, "closeTabs": 30}
 
 
@@ -50,6 +51,7 @@ class Slot:
     r18_retries: int = 0
     conv_url: str | None = None
     stable: str | None = None   # 上一次讀到的 text/image，連續兩次相同才採用
+    reloaded_at: float = 0.0    # 上次因「圖片遲遲沒出現」重新整理分頁的時間
     started_at: float = 0.0
     task_id: str | None = None  # API 模式（Wiro）的任務 ID；網頁模式不用
 
@@ -204,7 +206,8 @@ class Runner(threading.Thread):
             if slot.job is not None and now - slot.last_status_at >= STATUS_EVERY:
                 self._poll(slot)
         # 查完狀態才掃描：剛存好的底圖要能讓差分在同一個 tick 解鎖
-        jobs, errors = build_jobs(self.profile.rows, self.profile.shared_ref_dir)
+        jobs, errors = build_jobs(self.profile.rows, self.profile.shared_ref_dir, self.profile.failure_limit,
+                                  self.failure_provider)
         jobs = apply_selection(jobs, self.excluded)
         self._emit_scan(jobs, errors)
         self._update_wait_state()
@@ -270,6 +273,11 @@ class Runner(threading.Thread):
 
     # ---- 分頁 ----
 
+    @property
+    def failure_provider(self) -> str:
+        """失敗次數記在哪個模式的欄位（網頁版＝目前模式；Wiro 覆寫成 gpt 沿用舊欄位）。"""
+        return self.profile.provider
+
     def _cmd(self, op, **kw):
         return self.bridge.command(op, timeout=TIMEOUTS.get(op, 30), **kw)
 
@@ -319,7 +327,7 @@ class Runner(threading.Thread):
         slot = next((x for x in self.slots if x.job is None), None)
         if slot is None:
             try:
-                slot = Slot(tab_id=self.windows.track(lambda: self._cmd("openTab"))["tabId"])
+                slot = Slot(tab_id=self.windows.track(lambda: self._cmd("openTab", provider=self.profile.provider))["tabId"])
             except BridgeError as e:
                 s.on_finished(job.key)
                 self.store.clear(job.key)
@@ -383,7 +391,14 @@ class Runner(threading.Thread):
         self.store.clear(job.key)
         self._job_event(job, "failed", reason)
         self._log(f"{job.tag} -> {reason}" + (f" ({detail})" if detail else ""), "ERROR")
-        # MD 不寫失敗原因，另外記在輸出資料夾的 _失敗清單.md，關掉工具後也查得到
+        if reason in ("refused", "refused_r18", "no_image", "timeout", "tab_lost", "error"):
+            try:
+                count = increment_failure(job.md_path, job.tag, self.failure_provider)
+                self._log(f"{job.tag} failure count={count}")
+            except (OSError, UnicodeError, SpecError) as e:
+                self._log(f"failure count write failed -> {type(e).__name__}", "ERROR")
+                self._needs_user("failure_count_write_failed")
+        # MD 只寫次數；原因另外記在輸出資料夾的 _失敗清單.md
         try:
             record_failure(job.out_dir, job.md_path.name, job.tag, reason, reply,
                            datetime.fromtimestamp(self.clock()))
@@ -456,6 +471,14 @@ class Runner(threading.Thread):
             slot.conv_url = url
             self.store.set_conversation(job.key, url)
         state = st.get("state")
+        if st.get("waitingImage") and now - max(slot.sent_at, slot.reloaded_at) >= RELOAD_AFTER:
+            slot.reloaded_at = now
+            self._log(f"{job.tag} -> image not rendered yet, reloading tab")
+            try:
+                self._cmd("reload", tabId=slot.tab_id)
+            except BridgeError as e:
+                self._log(f"{job.tag} reload failed -> {e.code}", "WARN")
+            return
         # 結果類狀態都要連續兩次一樣才採用（相隔 STATUS_EVERY 秒），避免讀到中途或改版後標示不準的畫面
         if state not in STABLE_STATES:
             slot.stable = None

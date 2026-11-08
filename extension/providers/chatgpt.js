@@ -4,6 +4,10 @@
 // pageCommand 會被 chrome.scripting.executeScript 序列化後注入頁面執行，
 // 所以函式本體不能用到外面的變數；設定一律從 CONFIG 以參數傳入。
 
+export const BASE = 'https://chatgpt.com';
+// 站台能力旗標：worker 的 submit 依此決定要不要做該站台專屬步驟
+export const FLAGS = {chatModeSwitch: true, twoStepFetch: false};
+
 export const CONFIG = {
   composer: 'form .ProseMirror[contenteditable="true"]',
   form: 'form',

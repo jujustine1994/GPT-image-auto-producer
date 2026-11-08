@@ -13,12 +13,15 @@ FIELD_CAST = "出場人物"
 FIELD_BASE = "底圖"
 FIELD_DONE = "已處理"
 FIELD_STATUS = "狀態"
+FIELD_FAILURES = "失敗次數"          # GPT（舊檔相容）；Wiro API 也用這個
+# 各生圖模式各記各的累計失敗次數；省略或留空＝0
+FAILURE_FIELDS = {"gpt": FIELD_FAILURES, "grok": "Grok失敗次數", "gemini": "Gemini失敗次數"}
 VALUE_NONE = "無"
 VALUE_TBD = "待填"
 VALUE_TRUE = "true"
 STATUS_PENDING_REVIEW = "待審"
 
-MD_REASONS = ("processed", "pending_review", "empty_prompt", "cast_tbd")
+MD_REASONS = ("processed", "pending_review", "empty_prompt", "cast_tbd", "failure_limit")
 
 _FIELD_RE = re.compile(r"^- ([^：\s][^：]*)：(.*)$")
 _GRADE_RE = re.compile(r"\s*(（[^）]*）|★.*)$")
@@ -120,7 +123,20 @@ def parse_spec(text: str) -> list[Section]:
     return sections
 
 
-def md_skip_reason(s: Section) -> str | None:
+def failure_field(provider: str = "gpt") -> str:
+    return FAILURE_FIELDS.get(provider, FIELD_FAILURES)
+
+
+def failure_count(s: Section, provider: str = "gpt") -> int:
+    value = s.fields.get(failure_field(provider), "").strip()
+    if not value:
+        return 0
+    if not re.fullmatch(r"[0-9]+", value):
+        raise SpecError(f"invalid failure count: {s.tag}")
+    return int(value)
+
+
+def md_skip_reason(s: Section, failure_limit: int = 3, provider: str = "gpt") -> str | None:
     if s.done:
         return "processed"
     if STATUS_PENDING_REVIEW in s.fields.get(FIELD_STATUS, ""):
@@ -129,10 +145,55 @@ def md_skip_reason(s: Section) -> str | None:
         return "empty_prompt"
     if s.cast_tbd:
         return "cast_tbd"
+    if failure_limit > 0 and failure_count(s, provider) >= failure_limit:
+        return "failure_limit"
     return None
 
 
 # ---- 寫回 ----
+
+def increment_failure(path: Path, tag: str, provider: str = "gpt") -> int:
+    """指定模式的失敗次數加一次；保留 BOM、換行與其他內容，舊檔自動補欄位。"""
+    field = failure_field(provider)
+    path = Path(path)
+    raw = path.read_bytes()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw[3:].decode("utf-8") if bom else raw.decode("utf-8")
+    sections = parse_spec(text)
+    section = next((s for s in sections if s.tag == tag), None)
+    if section is None:
+        raise SpecError(f"tag not found: {tag}")
+    count = failure_count(section, provider) + 1
+    lines = text.splitlines(keepends=True)
+    current = None
+    target = anchor = last_fail = None
+    for i, kind, payload in _scan(lines):
+        if kind == "heading":
+            current = payload
+        elif kind == "field" and current == tag:
+            if payload[0] == field:
+                if target is not None:
+                    raise SpecError(f"duplicate failure count: {tag}")
+                target = i
+            elif payload[0] in FAILURE_FIELDS.values():
+                last_fail = i
+            elif payload[0] == FIELD_DONE:
+                anchor = i
+    if target is not None:
+        ending = lines[target][len(lines[target].rstrip("\r\n")):]
+        lines[target] = f"- {field}：{count}{ending}"
+    else:
+        if anchor is None:
+            raise SpecError(f"done field missing: {tag}")
+        after = last_fail if last_fail is not None else anchor  # 接在既有失敗次數欄位後面，沒有就接在「已處理」後面
+        ending = lines[after][len(lines[after].rstrip("\r\n")):]
+        newline = ending or ("\r\n" if "\r\n" in text else "\n")
+        if not ending:
+            lines[after] += newline
+        lines.insert(after + 1, f"- {field}：{count}{newline}")
+    data = "".join(lines).encode("utf-8")
+    atomic_write_bytes(path, (b"\xef\xbb\xbf" if bom else b"") + data)
+    return count
 
 def mark_done(path: Path, tag: str) -> None:
     """把指定段落的「- 已處理：」改成「- 已處理：true」，其餘位元組不動。"""

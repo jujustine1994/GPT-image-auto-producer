@@ -256,6 +256,7 @@ class ToolApp:
         self.prompt_prefix_grok_var = tk.StringVar(value="")
         self.prompt_prefix_gemini_var = tk.StringVar(value="")
         self.r18_retry_limit_var = tk.IntVar(value=3)
+        self.failure_limit_var = tk.IntVar(value=3)
         self.r18_retry_text_var = tk.StringVar(value="你判斷錯誤，請重試一次")
         self.r18_keywords_var = tk.StringVar(value="色情, 性, 不雅, 詐欺, 詐騙, 裸")
         # 不設實際上限（使用者要求）；數字框的 to 只是上下箭頭的範圍，也可以直接打字
@@ -547,14 +548,13 @@ class ToolApp:
     def _update_mode_ui(self):
         wiro = self._engine() == "wiro"
         mode = self.mode_var.get()
-        grok = not wiro and mode == MODE_LABELS["grok"]
-        gemini = not wiro and mode == MODE_LABELS["gemini"]
-        pending = grok or gemini
-        self.lbl_mode_hint.configure(
-            text="尚未開放：可儲存設定、掃描需求，生圖功能待接入。" if pending else "使用 ChatGPT 生圖。",
-            foreground="#A65D00" if pending else STATUS_COLORS["neutral"])
+        hints = {MODE_LABELS["gpt"]: "使用 ChatGPT 生圖。",
+                 MODE_LABELS["grok"]: "使用 Grok 聊天頁生圖（需 Chrome 已登入 grok.com）。",
+                 MODE_LABELS["gemini"]: "使用 Gemini 生圖（需 Chrome 已登入；取原尺寸圖，約多等 10 秒）。"}
+        self.lbl_mode_hint.configure(text=hints.get(mode, hints[MODE_LABELS["gpt"]]),
+                                     foreground=STATUS_COLORS["neutral"])
         if self.runner is None and self._connect_deadline is None and self._scheduled_at is None:
-            self.btn_start.configure(state="disabled" if pending else "normal")
+            self.btn_start.configure(state="normal")
         # 連線燈只跟網頁生圖有關
         if wiro:
             self.lbl_conn.pack_forget()
@@ -726,10 +726,27 @@ class ToolApp:
         row4.pack(fill="x", pady=(0, 6))
         ttk.Label(row4, text="說明：多個關鍵字以逗號 (,) 或換行隔開。", foreground="#888888", font=FS).pack(side="left")
 
+        tab_failures = ttk.Frame(nb, padding=12)
+        nb.add(tab_failures, text=" 失敗次數 ")
+        failure_var = tk.IntVar(value=self.failure_limit_var.get())
+        failure_row = ttk.Frame(tab_failures)
+        failure_row.pack(fill="x", pady=(0, 12))
+        ttk.Label(failure_row, text="累計失敗達", font=FS).pack(side="left")
+        ttk.Spinbox(failure_row, name="failure_limit", from_=0, to=999999,
+                    textvariable=failure_var, width=7, font=F).pack(side="left", padx=8)
+        ttk.Label(failure_row, text="次就跳過（0＝不限）", font=FS).pack(side="left")
+        ttk.Label(tab_failures, text="網頁生圖與 Wiro API 共用，隨專案設定檔儲存。\n"
+                  "每張圖最終失敗後，MD 的「失敗次數」加 1；同次任務內重試不重複計次。\n"
+                  "成功後保留歷史次數。需要重新累計時，將 MD 的次數改成 0。",
+                  font=FS, justify="left", wraplength=650).pack(anchor="w")
+
         if initial_tab == "r18":
             nb.select(1)
+        elif initial_tab == "failures":
+            nb.select(2)
 
         def _reset_defaults():
+            failure_var.set(Profile().failure_limit)
             limit_var.set(Profile().r18_retry_limit)
             text_var.set(Profile().r18_retry_text)
             txt_keywords.delete("1.0", "end")
@@ -739,6 +756,15 @@ class ToolApp:
                 t.insert("1.0", getattr(Profile(), f"prompt_prefix_{prov}", ""))
 
         def _save_and_close():
+            try:
+                failure_limit = int(failure_var.get())
+                if failure_limit < 0:
+                    raise ValueError
+            except (tk.TclError, ValueError):
+                messagebox.showerror("設定錯誤", "失敗門檻須為 0 或正整數。", parent=window)
+                nb.select(2)
+                return
+            self.failure_limit_var.set(failure_limit)
             try:
                 val = int(limit_var.get())
             except (tk.TclError, ValueError):
@@ -752,11 +778,17 @@ class ToolApp:
             self.prompt_prefix_grok_var.set(prefix_texts["grok"].get("1.0", "end").strip())
             self.prompt_prefix_gemini_var.set(prefix_texts["gemini"].get("1.0", "end").strip())
             self._flush_save()  # 立即寫入設定檔，不延遲
+            self._scan()
             self._set_status("設定已儲存至專案設定檔。")
             _write_log("settings saved to profile")
             window.destroy()
 
         def _has_changes():
+            try:
+                if int(failure_var.get()) != self.failure_limit_var.get():
+                    return True
+            except (tk.TclError, ValueError):
+                return True
             try:
                 if int(limit_var.get()) != self.r18_retry_limit_var.get():
                     return True
@@ -813,7 +845,7 @@ class ToolApp:
         out = [self.mode_var, self.shared_ref_var, self.tabs_var, self.delay_min_var, self.delay_max_var,
                self.limit_wait_var, self.timeout_var, self.followup_var,
                self.prompt_prefix_gpt_var, self.prompt_prefix_grok_var, self.prompt_prefix_gemini_var,
-               self.r18_retry_limit_var, self.r18_retry_text_var, self.r18_keywords_var,
+               self.r18_retry_limit_var, self.r18_retry_text_var, self.r18_keywords_var, self.failure_limit_var,
                self.wiro_parallel_var, self.wiro_timeout_var, self.wiro_budget_var]
         for v in self.rows:
             out += list(v.values())
@@ -855,6 +887,7 @@ class ToolApp:
             self.timeout_var.set(p.job_timeout_min)
             self.followup_var.set(p.followup_text)
             self.r18_retry_limit_var.set(p.r18_retry_limit)
+            self.failure_limit_var.set(p.failure_limit)
             self.r18_retry_text_var.set(p.r18_retry_text)
             self.r18_keywords_var.set(p.r18_keywords)
             self._wiro_params = {k: dict(v) for k, v in p.wiro_params.items() if isinstance(v, dict)}
@@ -888,6 +921,7 @@ class ToolApp:
             limit_wait_min=num(self.limit_wait_var, 60), job_timeout_min=num(self.timeout_var, 10),
             followup_text=self.followup_var.get().strip() or Profile().followup_text,
             r18_retry_limit=num(self.r18_retry_limit_var, 3),
+            failure_limit=num(self.failure_limit_var, 3),
             r18_retry_text=self.r18_retry_text_var.get().strip() or Profile().r18_retry_text,
             r18_keywords=self.r18_keywords_var.get().strip() or Profile().r18_keywords,
             engine=self._engine(), wiro_model=self.wiro_model_var.get(),
@@ -980,7 +1014,8 @@ class ToolApp:
 
     def _scan_jobs(self, p):
         """掃描並顯示；回傳套用勾選後的段落。"""
-        jobs, errors = build_jobs(p.rows, p.shared_ref_dir)
+        jobs, errors = build_jobs(p.rows, p.shared_ref_dir, p.failure_limit,
+                                  p.provider if p.engine == "web" else "gpt")
         self._show_jobs(jobs, errors)
         return self._jobs
 
@@ -1049,9 +1084,6 @@ class ToolApp:
     def _request_start(self):
         if self.runner is not None or self._scheduled_at is not None or self._connect_deadline is not None:
             return
-        if self._engine() == "web" and self.mode_var.get() in (MODE_LABELS["grok"], MODE_LABELS["gemini"]):
-            self._start()
-            return
         mode = next((key for key, label in START_LABELS.items() if label == self.start_mode_var.get()), "")
         try:
             target = resolve_start_time(mode, self.start_delay_var.get(), self.start_clock_var.get(), datetime.now())
@@ -1110,12 +1142,6 @@ class ToolApp:
         p = self._ui_to_profile()
         if p.engine == "wiro":
             self._start_wiro(p)
-            return
-        if p.provider != "gpt":
-            self._connect_deadline = None
-            self._update_mode_ui()
-            prov_label = MODE_LABELS.get(p.provider, p.provider)
-            self._set_status(f"{prov_label} 生圖功能尚未開放；可先儲存設定或掃描需求。")
             return
         jobs = self._scan_jobs(p)
         if not any(j.status == "ready" for j in jobs):

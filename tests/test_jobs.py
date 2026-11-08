@@ -27,6 +27,25 @@ def by_tag(jobs):
     return {j.tag: j for j in jobs}
 
 
+@pytest.mark.parametrize("count,limit,status", [(2, 3, READY), (3, 3, SKIPPED), (4, 3, SKIPPED), (9, 0, READY)])
+def test_failure_threshold(env, count, limit, status):
+    tmp, ref, out = env
+    body = section("a").replace("- 已處理：\n", f"- 已處理：\n- 失敗次數：{count}\n")
+    row = make_row(tmp, out, body)
+    jobs, errors = build_jobs([row], str(ref), failure_limit=limit)
+    assert not errors
+    assert jobs[0].status == status
+    if status == SKIPPED:
+        assert jobs[0].reason == "failure_limit"
+
+
+def test_invalid_failure_count_blocks_job(env):
+    tmp, ref, out = env
+    row = make_row(tmp, out, section("a").replace("- 已處理：\n", "- 已處理：\n- 失敗次數：oops\n"))
+    jobs, _ = build_jobs([row], str(ref))
+    assert (jobs[0].status, jobs[0].reason) == (FAILED, "invalid_failure_count")
+
+
 def test_ready_job_with_refs_in_order(env):
     tmp, ref, out = env
     (ref / "lido base.png").write_bytes(b"x")

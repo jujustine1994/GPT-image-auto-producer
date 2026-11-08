@@ -36,6 +36,7 @@ def api_profile(profile):
 class WiroRunner(Runner):
     # Wiro 不重試（使用者指定）：失敗就記失敗清單、跑下一張。額度問題 API 會明講（96／97），不需要斷路器
     USE_FAILURE_BREAKER = False
+    failure_provider = "gpt"  # API 模式沿用「失敗次數」欄位，不分網頁模型
 
     def __init__(self, profile, client, events, store, clock=time.time, sleep=time.sleep, excluded=(),
                  max_jobs=0):

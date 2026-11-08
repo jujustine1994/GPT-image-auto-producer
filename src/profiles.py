@@ -37,6 +37,7 @@ class Profile:
     wiro_timeout_min: int = 10
     wiro_budget: float = 0.0         # 本輪花費上限（USD），0＝不限
     r18_retry_limit: int = 3
+    failure_limit: int = 3           # MD 累計失敗達 N 次跳過，0＝不限
     r18_retry_text: str = "你判斷錯誤，請重試一次"
     r18_keywords: str = "色情, 性, 不雅, 詐欺, 詐騙, 裸"
 
@@ -84,6 +85,7 @@ def normalize(p: Profile) -> Profile:
     p.limit_wait_min = max(1, int(p.limit_wait_min))
     p.job_timeout_min = max(1, int(p.job_timeout_min))
     p.r18_retry_limit = max(0, int(p.r18_retry_limit))
+    p.failure_limit = max(0, int(p.failure_limit))
     p.r18_retry_text = str(p.r18_retry_text or "").strip() or Profile().r18_retry_text
     p.r18_keywords = str(p.r18_keywords or "").strip() or Profile().r18_keywords
     return p

@@ -1,8 +1,7 @@
 // MV3 service worker：向本機工具輪詢指令，在工具自己開的 ChatGPT 視窗裡執行。
 // 架構沿用 Civit Helper（由內往外拉指令，不使用 CDP）。
-import {CONFIG, pageCommand} from './chatgpt.js';
+import {DEFAULT_PROVIDER, PROVIDERS, providerOf, startUrl} from './providers/index.js';
 
-const BASE = 'https://chatgpt.com';
 const MARKER_KEY = 'gip-owned';
 const DIRECT_OPS = new Set(['ping', 'status', 'fetchImage']);  // 結果大或可重做，不進 storage.session
 let polling = false;
@@ -41,25 +40,26 @@ async function verifyTab(tabId) {
   if (!saved) fail('TAB_CLOSED', 'tab not owned');
   let tab;
   try { tab = await chrome.tabs.get(Number(tabId)); } catch { fail('TAB_CLOSED', 'tab closed'); }
-  if (!tab.url?.startsWith(BASE + '/')) fail('WRONG_TAB', 'tab navigated away');
+  const provider = providerOf(saved.provider);
+  if (!tab.url?.startsWith(provider.BASE + '/')) fail('WRONG_TAB', 'tab navigated away');
   const results = await chrome.scripting.executeScript({target: {tabId: tab.id},
     func: key => sessionStorage.getItem(key), args: [MARKER_KEY]});
   if (results[0]?.result !== saved.marker) fail('WRONG_TAB', 'marker mismatch');
-  return {tab, saved};
+  return {tab, saved, provider};
 }
 
-async function page(tabId, action, args = {}) {
+async function page(provider, tabId, action, args = {}) {
   const results = await chrome.scripting.executeScript({target: {tabId: Number(tabId)}, world: 'MAIN',
-    func: pageCommand, args: [CONFIG, action, args]});
+    func: provider.pageCommand, args: [provider.CONFIG, action, args]});
   return results[0]?.result;
 }
 
 // 在 worker 端輪詢頁面狀態（頁面內不做長等待，避免背景分頁被節流）
-async function waitFor(tabId, predicate, ms, step = 400) {
+async function waitFor(provider, tabId, predicate, ms, step = 400) {
   const until = Date.now() + ms;
   let last;
   while (Date.now() < until) {
-    last = await page(tabId, 'probe');
+    last = await page(provider, tabId, 'probe');
     if (last?.needsUser) fail('NEEDS_USER', last.needsUser);
     if (predicate(last)) return last;
     await sleep(step);
@@ -69,8 +69,11 @@ async function waitFor(tabId, predicate, ms, step = 400) {
 
 // ---- 指令 ----
 
-async function openTab() {
-  const win = await chrome.windows.create({url: BASE + '/', type: 'normal', state: 'minimized', focused: false});
+async function openTab(command) {
+  const providerName = command.provider || DEFAULT_PROVIDER;
+  if (!PROVIDERS[providerName]) fail('INVALID_COMMAND', 'unknown provider');
+  const provider = providerOf(providerName);
+  const win = await chrome.windows.create({url: startUrl(provider), type: 'normal', state: 'minimized', focused: false});
   const tab = win.tabs?.[0];
   if (!tab?.id) fail('WINDOW_FAILED', 'cannot create window');
   await waitLoaded(tab.id);
@@ -78,7 +81,7 @@ async function openTab() {
   await chrome.scripting.executeScript({target: {tabId: tab.id},
     func: (key, value) => sessionStorage.setItem(key, value), args: [MARKER_KEY, marker]});
   const owned = await ownedTabs();
-  owned[tab.id] = {marker, windowId: win.id};
+  owned[tab.id] = {marker, windowId: win.id, provider: providerName};
   await saveOwned(owned);
   return {tabId: tab.id};
 }
@@ -105,13 +108,13 @@ async function closeTabs() {
   return {closed: true};
 }
 
-async function typeAndSend(tabId, text, expiresAt) {
-  const inserted = await page(tabId, 'insertPrompt', {text});
+async function typeAndSend(provider, tabId, text, expiresAt) {
+  const inserted = await page(provider, tabId, 'insertPrompt', {text});
   if (!inserted?.ok) fail('NEEDS_USER', inserted?.reason || 'composer_mismatch');
   if (Date.now() >= expiresAt) fail('EXPIRED', 'command expired before send');
   let sent;
   for (let i = 0; i < 25; i++) {
-    sent = await page(tabId, 'send');
+    sent = await page(provider, tabId, 'send');
     if (sent?.ok) return sent.turnCount;
     await sleep(400);
   }
@@ -119,8 +122,10 @@ async function typeAndSend(tabId, text, expiresAt) {
 }
 
 async function submit(command) {
-  const {tab} = await verifyTab(command.tabId);
-  await chrome.tabs.update(tab.id, {url: BASE + '/'});
+  const {tab, provider} = await verifyTab(command.tabId);
+  const pg = (action, args) => page(provider, tab.id, action, args);
+  const wait = (predicate, ms, step) => waitFor(provider, tab.id, predicate, ms, step);
+  await chrome.tabs.update(tab.id, {url: startUrl(provider)});
   // 先等導航真的開始：否則會讀到舊頁面的 complete，在即將被換掉的頁面上傳圖片
   for (let i = 0; i < 25; i++) {
     const t = await chrome.tabs.get(tab.id);
@@ -129,17 +134,17 @@ async function submit(command) {
   }
   await waitLoaded(tab.id);
   await verifyTab(command.tabId);
-  const ready = await waitFor(tab.id, p => p.composer, 30000);
+  const ready = await wait(p => p.composer, 30000);
   if (!ready) fail('NEEDS_USER', 'composer_missing');
   if (ready.limit) fail('LIMIT', ready.limit);
   // 使用者要求：一定在「對話」模式，不能是「工作」
-  if (ready.chatMode === null) fail('NEEDS_USER', 'mode_switch_missing');
-  if (!ready.chatMode) {
+  if (provider.FLAGS.chatModeSwitch && ready.chatMode === null) fail('NEEDS_USER', 'mode_switch_missing');
+  if (provider.FLAGS.chatModeSwitch && !ready.chatMode) {
     // 頁面剛載入時 React 可能還沒接上事件，點擊會被忽略，所以重試幾次
     let switched = null;
     for (let attempt = 0; attempt < 5 && !switched; attempt++) {
-      await page(tab.id, 'clickChatMode');
-      switched = await waitFor(tab.id, p => p.chatMode === true && p.composer, 2000);
+      await pg('clickChatMode');
+      switched = await wait(p => p.chatMode === true && p.composer, 2000);
     }
     if (!switched) fail('NEEDS_USER', 'mode_switch_missing');
   }
@@ -147,21 +152,21 @@ async function submit(command) {
   // 對話模式直接用 prompt 就會產圖；只回文字時由 runner 補送一次固定文字
   const images = command.images || [];
   if (images.length) {
-    const before = await page(tab.id, 'probe');
+    const before = await pg('probe');
     if (!before.fileInput) fail('NEEDS_USER', 'upload_input_missing');
-    const uploaded = await page(tab.id, 'upload', {images});
+    const uploaded = await pg('upload', {images});
     if (!uploaded?.ok) fail('NEEDS_USER', 'upload_input_missing');
-    const done = await waitFor(tab.id,
+    const done = await wait(
       p => p.thumbs >= before.thumbs + images.length && p.circles <= before.circles, 90000, 700);
     if (!done) fail('UPLOAD_FAILED', 'upload not finished');
   }
-  const turnCount = await typeAndSend(tab.id, command.prompt, command.expiresAt);
+  const turnCount = await typeAndSend(provider, tab.id, command.prompt, command.expiresAt);
   return {turnCount};
 }
 
 async function followUp(command) {
-  const {tab} = await verifyTab(command.tabId);
-  const turnCount = await typeAndSend(tab.id, command.text, command.expiresAt);
+  const {tab, provider} = await verifyTab(command.tabId);
+  const turnCount = await typeAndSend(provider, tab.id, command.text, command.expiresAt);
   return {turnCount};
 }
 
@@ -169,20 +174,41 @@ export async function dispatch(command) {
   if (Date.now() >= command.expiresAt) fail('EXPIRED', 'command expired');
   switch (command.op) {
     case 'ping': return {version: chrome.runtime.getManifest().version, extensionId: chrome.runtime.id};
-    case 'openTab': return openTab();
+    case 'openTab': return openTab(command);
     case 'closeTab': return closeTab(command.tabId);
     case 'closeTabs': return closeTabs();
+    case 'reload': {
+      // 頁面沒把圖渲染出來時（例如 Grok 在縮小視窗），重新整理讓它從伺服器載入完整對話
+      await verifyTab(command.tabId);
+      await chrome.tabs.reload(Number(command.tabId));
+      await sleep(1000);
+      await waitLoaded(Number(command.tabId));
+      return {reloaded: true};
+    }
     case 'submit': return submit(command);
     case 'followUp': return followUp(command);
     case 'status': {
-      await verifyTab(command.tabId);
-      const result = await page(command.tabId, 'status', {afterTurn: command.afterTurn});
+      const {provider} = await verifyTab(command.tabId);
+      const result = await page(provider, command.tabId, 'status', {afterTurn: command.afterTurn});
       if (!result || typeof result !== 'object') fail('PAGE_ERROR', 'no status from page');
       return result;
     }
     case 'fetchImage': {
-      await verifyTab(command.tabId);
-      const result = await page(command.tabId, 'fetchImage');
+      const {provider} = await verifyTab(command.tabId);
+      let result;
+      if (provider.FLAGS.twoStepFetch) {
+        // 站台需要先觸發取圖動作再等結果（例如 Gemini 的「下載原尺寸」）；頁面內不做長等待，由這裡輪詢
+        const started = await page(provider, command.tabId, 'fetchStart');
+        if (!started?.ok) fail('NO_IMAGE', started?.reason || 'fetch start failed');
+        const until = Date.now() + 45000;
+        while (Date.now() < until) {
+          result = await page(provider, command.tabId, 'fetchPoll');
+          if (result?.ok) break;
+          await sleep(700);
+        }
+      } else {
+        result = await page(provider, command.tabId, 'fetchImage');
+      }
       if (!result?.ok) fail('NO_IMAGE', 'no image found');
       return result;
     }

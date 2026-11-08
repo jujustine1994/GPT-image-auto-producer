@@ -92,22 +92,15 @@ def test_invalid_time_does_not_arm_reservation(app, monkeypatch):
     assert str(app.btn_start["state"]) == "normal"
 
 
-def test_grok_cannot_arm_reservation(app):
-    app.mode_var.set("Grok mode")
+@pytest.mark.parametrize("mode", ["Grok mode", "Gemini mode"])
+def test_grok_and_gemini_modes_can_arm_reservation(app, mode):
+    app.mode_var.set(mode)
+    app._update_mode_ui()
+    assert str(app.btn_start["state"]) == "normal"
     app.start_mode_var.set("倒數開始")
     app._request_start()
-    assert app._scheduled_at is None
+    assert app._scheduled_at is not None
     assert app.runner is None
-    assert str(app.btn_start["state"]) == "disabled"
-
-
-def test_gemini_cannot_arm_reservation(app):
-    app.mode_var.set("Gemini mode")
-    app.start_mode_var.set("倒數開始")
-    app._request_start()
-    assert app._scheduled_at is None
-    assert app.runner is None
-    assert str(app.btn_start["state"]) == "disabled"
 
 
 def test_due_reservation_rescans_md_before_starting(app, monkeypatch):
@@ -266,3 +259,30 @@ def test_r18_settings_dialog_opens(app):
     assert dlg.winfo_exists()
     assert dlg.title() == "設定"
     dlg.destroy()
+
+
+def test_failure_settings_save_and_scan(app):
+    from tkinter import ttk
+    from profiles import load_profile
+    md = Path(app.rows[0]["md_path"].get())
+    md.write_text(md.read_text(encoding="utf-8").replace("- 已處理：\n", "- 已處理：\n- 失敗次數：3\n"), encoding="utf-8")
+    app._scan()
+    assert app._jobs[0].reason == "failure_limit"
+    app._show_settings_dialog(initial_tab="failures")
+    dlg = app._settings_window
+
+    def descendants(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from descendants(child)
+
+    widgets = list(descendants(dlg))
+    notebook = next(w for w in widgets if isinstance(w, ttk.Notebook))
+    assert "失敗次數" in notebook.tab(notebook.select(), "text")
+    spin = next(w for w in widgets if isinstance(w, ttk.Spinbox) and w.winfo_name() == "failure_limit")
+    spin.set("0")
+    next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "儲存設定").invoke()
+    assert app._ui_to_profile().failure_limit == 0
+    assert load_profile(gui.PROFILES_DIR, app.profile_name).failure_limit == 0
+    app._scan()
+    assert app._jobs[0].status == "ready"

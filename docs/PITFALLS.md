@@ -7,7 +7,7 @@
 
 ## P1: ChatGPT 頁面元素（2026-10-20 實測，zh-TW 介面，Plus 帳號）
 - **問題**：ChatGPT 改版頻繁、aria-label 會跟介面語言變
-- **解法**：所有定位集中在 `extension/chatgpt.js` 的 `CONFIG`。實測結果：
+- **解法**：所有定位集中在 `extension/providers/chatgpt.js` 的 `CONFIG`。實測結果：
   - 輸入框 `form .ProseMirror[contenteditable="true"]`；用 `paste` ClipboardEvent 插入可保留換行與縮排
   - 模式切換：`[role="group"]` 內兩個 `button[aria-pressed]`（對話／工作），`aria-pressed="true"` 是目前模式
   - 製作圖像（已停用）：原本點「新增檔案和更多內容」→ 點「製作圖像」；2026-10-20 使用者確認選單已沒有這個項目，工具改成不選，對話模式直接用 prompt 產圖
