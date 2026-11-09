@@ -18,7 +18,7 @@ UNCHECKED = "unchecked"  # 狀態清單取消勾選
 JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_tag", "done_field_missing", "unchecked", "invalid_failure_count")
 _BAD_TAG = re.compile(r'[\\/:*?"<>|]')
 ROW_ERRORS = ("md_missing", "md_unreadable", "duplicate_tag", "out_missing", "ref_missing")
-REF_EXTS = (".png", ".jpg", ".webp")
+REF_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
 
 @dataclass
@@ -111,8 +111,8 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str, failure_limit: int
             if s.base not in tags:
                 job.status, job.reason = FAILED, "base_unknown"
                 continue
-            base_file = out / f"{s.base}.png"
-            if not base_file.is_file():
+            base_file = find_ref(out, s.base)
+            if base_file is None:
                 job.status, job.reason = SKIPPED, "base_missing"
                 continue
             job.images.append(base_file)
