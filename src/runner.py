@@ -7,6 +7,7 @@ import base64
 import copy
 import dataclasses
 import mimetypes
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from datetime import datetime
 
 from bridge import BridgeError
 from chrome import ToolWindows
-from failures import clear_failure, record_failure
+from failures import clear_failure, record_failure, record_moderation
 from imaging import save_png
 from jobs import apply_selection, build_jobs, job_key, output_path
 from limits import parse_reset_time
@@ -24,7 +25,7 @@ from profiles import parse_r18_keywords
 from scheduler import Scheduler
 
 RUN_REASONS = ("no_image", "refused", "refused_r18", "timeout", "tab_lost", "error", "writeback_failed",
-               "too_many_refs")
+               "too_many_refs", "moderation_blocked")
 # 被拒回覆含任一個就算 R18 因素（使用者指定）。R18 被擋＝ChatGPT 正常在回應，不算進斷路器
 R18_KEYWORDS = ("色情", "性", "不雅", "詐欺", "詐騙", "裸")
 R18_RETRY_TEXT = "你判斷錯誤，請重試一次"
@@ -38,6 +39,18 @@ STATUS_EVERY = 5.0
 RELOAD_AFTER = 30  # 頁面已回覆（不在生成中）但圖片沒渲染（例如 Grok 縮小視窗）時，每隔這麼多秒重新整理分頁一次
 TIMEOUTS = {"reload": 60, "openTab": 60, "submit": 240, "followUp": 120, "status": 20, "fetchImage": 60,
             "closeTab": 30, "closeTabs": 30}
+
+
+def is_moderation_blocked(reply: str) -> bool:
+    """窄規則：僅辨識回覆自述的代碼，或明確輸入／輸出階段審查攔截。"""
+    if "moderation_blocked" in reply.lower():
+        return True
+    text = re.sub(r"[\s*`]+", "", reply)
+    text = re.sub(r"(?:沒有|並未|未曾|並非|不是|不會|不曾)(?:遭到|遭|被)?(?:安全系統)?(?:拒絕|攔截|阻擋)", "", text)
+    phase = r"(?:輸入|輸出)(?:審查|審核|安全檢查)?階段"
+    blocked = r"(?:拒絕|攔截|阻擋)"
+    return bool(re.search(r"審查|審核|安全", text)
+                and re.search(rf"{phase}.{{0,80}}{blocked}|{blocked}.{{0,80}}{phase}", text))
 
 
 @dataclass
@@ -54,6 +67,7 @@ class Slot:
     reloaded_at: float = 0.0    # 上次因「圖片遲遲沒出現」重新整理分頁的時間
     started_at: float = 0.0
     task_id: str | None = None  # API 模式（Wiro）的任務 ID；網頁模式不用
+    submission: dict | None = None  # 本張首次送出的 prompt／參考圖快照
 
 
 class Runner(threading.Thread):
@@ -77,6 +91,9 @@ class Runner(threading.Thread):
         self.sleep = sleep
         p = self.profile
         self.scheduler = Scheduler(p.tabs, p.delay_min, p.delay_max, p.limit_wait_min)
+        self.scheduler.random_order = p.random_order
+        self._moderation_attempted: set[str] = set()
+        self._moderation_pending: dict = {}  # key → (原始 Job, submission, started_at)
         self.job_timeout = p.job_timeout_min * 60
         self.slots: list[Slot] = []
         self.stopping = False
@@ -143,6 +160,7 @@ class Runner(threading.Thread):
         self.profile = p
         s = self.scheduler
         s.tabs, s.delay_min, s.delay_max = p.tabs, p.delay_min, p.delay_max
+        s.random_order = p.random_order
         s.limit_wait = p.limit_wait_min * 60
         self.job_timeout = p.job_timeout_min * 60
         # 分頁數調小：多出來的閒置分頁關掉；正在產圖的分頁留著，產完就不再派新工作（scheduler.tabs 擋住）
@@ -211,14 +229,16 @@ class Runner(threading.Thread):
         jobs = apply_selection(jobs, self.excluded)
         self._emit_scan(jobs, errors)
         self._update_wait_state()
-        job = self.scheduler.next_job(jobs, self.clock())
+        eligible_keys = {j.key for j in jobs if j.status == "ready"}
+        self._moderation_pending = {k: v for k, v in self._moderation_pending.items() if k in eligible_keys}
+        job = self.scheduler.next_job(jobs, self.clock(), priority_keys=self._moderation_pending)
         if job is not None and self._quota_reached(job):
             job = None
         if job is not None and not self.stopping:
             self._start(job)
             return
         busy = any(s.job is not None for s in self.slots)
-        if (self.stopping or self._quota_reached()) and not busy:
+        if (self.stopping or (self._quota_reached() and not self._moderation_pending)) and not busy:
             self._finish()
         elif (not busy and not self.scheduler.paused and self.scheduler.limit_until is None
               and self.scheduler.is_idle(jobs)):
@@ -251,7 +271,8 @@ class Runner(threading.Thread):
             if j.key in s.done_this_run:
                 j = dataclasses.replace(j, status="done", reason=None)
             elif j.key in s.failed_this_run:
-                j = dataclasses.replace(j, status="failed", reason=s.failed_this_run[j.key])
+                reason = s.failed_this_run[j.key]
+                j = dataclasses.replace(j, status="skipped" if reason == "moderation_blocked" else "failed", reason=reason)
             elif j.key in s.running:
                 j = dataclasses.replace(j, status="running", reason=None)
             shown.append(j)
@@ -309,6 +330,7 @@ class Runner(threading.Thread):
         slot.followed_up = False
         slot.r18_retries = 0
         slot.conv_url = None
+        slot.submission = None
 
     def _needs_user(self, reason):
         self.scheduler.paused = True
@@ -320,6 +342,12 @@ class Runner(threading.Thread):
     # ---- 派工作 ----
 
     def _start(self, job):
+        retry = self._moderation_pending.pop(job.key, None)
+        if retry is not None:
+            job, submission, started_at = retry
+            if self.clock() - started_at > self.job_timeout:
+                self._mark_failed(job, "timeout")
+                return
         s = self.scheduler
         s.on_started(job.key)
         self.store.mark_running(job.key, str(job.md_path), job.tag)
@@ -329,6 +357,8 @@ class Runner(threading.Thread):
             try:
                 slot = Slot(tab_id=self.windows.track(lambda: self._cmd("openTab", provider=self.profile.provider))["tabId"])
             except BridgeError as e:
+                if retry is not None:
+                    self._moderation_pending[job.key] = retry
                 s.on_finished(job.key)
                 self.store.clear(job.key)
                 self._job_event(job, "ready")
@@ -337,7 +367,7 @@ class Runner(threading.Thread):
             self.slots.append(slot)
         slot.job = job
         try:
-            images = [{"name": path.name, "mime": mimetypes.guess_type(path.name)[0] or "image/png",
+            images = retry[1]["images"] if retry else [{"name": path.name, "mime": mimetypes.guess_type(path.name)[0] or "image/png",
                        "b64": base64.b64encode(path.read_bytes()).decode()} for path in job.images]
         except OSError as e:
             self._fail(slot, "error", f"read image -> {type(e).__name__}")
@@ -345,16 +375,20 @@ class Runner(threading.Thread):
         now = self.clock()
         prefix = getattr(self.profile, f"prompt_prefix_{self.profile.provider}", "").strip()
         prompt_text = f"{prefix}\n{job.prompt}".strip() if prefix else job.prompt
+        slot.submission = submission if retry else {"prompt": prompt_text, "images": images}
         try:
-            result = self._cmd("submit", tabId=slot.tab_id, prompt=prompt_text, images=images)
+            result = self._cmd("submit", tabId=slot.tab_id, **slot.submission)
         except BridgeError as e:
             s.on_sent(job.key, self.clock())
             self._submit_error(slot, e)
+            if retry is not None and e.code in ("LIMIT", "NEEDS_USER", "CANCELLED"):
+                self._moderation_pending[job.key] = retry
             return
         finally:
             self.windows.minimize()  # submit 會導航，Chrome 可能把視窗還原
         s.on_sent(job.key, self.clock())
-        slot.sent_at = slot.started_at = now
+        slot.sent_at = now
+        slot.started_at = started_at if retry else now
         slot.last_status_at = self.clock()
         slot.after_turn = int(result.get("turnCount", 0))
         self._count_sent(job.key)
@@ -389,9 +423,9 @@ class Runner(threading.Thread):
     def _mark_failed(self, job, reason, detail="", reply=""):
         self.scheduler.on_failed(job.key, reason)
         self.store.clear(job.key)
-        self._job_event(job, "failed", reason)
+        self._job_event(job, "skipped" if reason == "moderation_blocked" else "failed", reason)
         self._log(f"{job.tag} -> {reason}" + (f" ({detail})" if detail else ""), "ERROR")
-        if reason in ("refused", "refused_r18", "no_image", "timeout", "tab_lost", "error"):
+        if reason in ("refused", "refused_r18", "moderation_blocked", "no_image", "timeout", "tab_lost", "error"):
             try:
                 count = increment_failure(job.md_path, job.tag, self.failure_provider)
                 self._log(f"{job.tag} failure count={count}")
@@ -406,7 +440,7 @@ class Runner(threading.Thread):
             self._log(f"failure list write failed -> {type(e).__name__}", "WARN")
         # 斷路器：額度上限的實際文字沒對到時，每張都會變成 no_image，避免一路刷完整個佇列。
         # R18 被擋證明 ChatGPT 正常在回應、不是額度問題，所以不算、還把計數歸零
-        if reason == "refused_r18":
+        if reason in ("refused_r18", "moderation_blocked"):
             self._consecutive_failures = 0
             self._failure_streak = []
         elif reason in ("no_image", "refused") and self.USE_FAILURE_BREAKER:
@@ -495,8 +529,11 @@ class Runner(threading.Thread):
             self._release(slot)
             self._close_slot(slot)
             self._limit(job, st.get("message") or "")
+        elif (state in ("refused", "text") and self.profile.provider == "gpt"
+              and is_moderation_blocked(st.get("reply") or "")):
+            self._moderation_blocked(slot, st.get("reply") or "")
         elif state == "refused":
-            reply = st.get("reply") or ""
+            reply = (st.get("reply") or "")[:300]  # 一般 R18 分類保留既有節錄範圍
             reason = "refused_r18" if any(k in reply for k in self.r18_keywords) else "refused"
             if reason == "refused_r18" and slot.r18_retries < self.r18_retry_limit:
                 slot.r18_retries += 1
@@ -511,6 +548,27 @@ class Runner(threading.Thread):
                 self._follow_up(slot)
             else:
                 self._fail(slot, "no_image", reply=st.get("reply") or "")
+
+    def _moderation_blocked(self, slot, reply):
+        job = slot.job
+        repeated = job.key in self._moderation_attempted
+        try:
+            record_moderation(job.out_dir, job.md_path, job.tag, self.profile.provider,
+                              2 if repeated else 1, reply, slot.conv_url,
+                              datetime.fromtimestamp(self.clock()))
+        except OSError as e:
+            self._log(f"moderation record write failed -> {type(e).__name__}", "WARN")
+        if repeated:
+            self._log(f"{job.tag} -> moderation blocked again, skipping", "WARN")
+            self._fail(slot, "moderation_blocked", close=True, reply=reply)
+            return
+        self._moderation_attempted.add(job.key)
+        self._moderation_pending[job.key] = (copy.deepcopy(job), slot.submission, slot.started_at)
+        self._release(slot)
+        self._close_slot(slot)
+        self.scheduler.on_finished(job.key)
+        self._job_event(job, "ready")
+        self._log(f"{job.tag} -> moderation blocked, retry once in a fresh session", "WARN")
 
     @property
     def r18_retry_limit(self) -> int:

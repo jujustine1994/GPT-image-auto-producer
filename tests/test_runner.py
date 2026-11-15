@@ -159,6 +159,127 @@ def test_happy_path_saves_png_and_marks_done(env):
     assert bridge.ops("closeTabs")
 
 
+@pytest.mark.parametrize("reply", [
+    "錯誤類型：moderation_blocked（sexual）",
+    "圖片生成系統在輸入審查階段拒絕了原始 Prompt。",
+    "安全檢查階段：output（輸出階段）。生成結果遭到安全系統攔截。",
+    "字" * 350 + "原始 Prompt 在輸入審查階段遭攔截。",
+])
+def test_moderation_restarts_once_then_skips_without_followup(env, reply):
+    import json
+    r, bridge, events, md, out, _ = make(env, section("a") + section("b"),
+        {"a": [{"state": "text", "reply": reply}]}, tabs=1)
+    r.run()
+    sends = bridge.ops("submit")
+    assert [s["prompt"] for s in sends] == ["prompt for a", "prompt for a", "prompt for b"]
+    assert sends[0]["tabId"] != sends[1]["tabId"]
+    assert bridge.ops("followUp") == []
+    assert not (out / "a.png").exists() and (out / "b.png").exists()
+    assert "待審" not in md.read_text(encoding="utf-8")
+    evts = drain(events)
+    assert "needs_user" not in states(evts)
+    assert job_events(evts, "skipped") == ["a"]
+    records = [json.loads(line) for line in (out / "_審查紀錄.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["attempt"] for row in records] == [1, 2]
+    assert all(row["tag"] == "a" and row["reply"] == reply for row in records)
+
+
+def test_moderation_retry_preserves_payload_and_counts_once_at_quota(env):
+    r, bridge, events, md, out, clock = make(env, section("a"),
+        {"a": [{"state": "refused", "reply": "moderation_blocked"}] * 2 + [{"state": "image"}]}, tabs=1)
+    r.max_jobs = 1
+    from dataclasses import replace
+    from jobs import build_jobs
+    ref = out / "ref.png"
+    ref.write_bytes(b"first-reference")
+    job = replace(build_jobs(r.profile.rows, "")[0][0], images=[ref])
+    r._start(job)
+    first = bridge.ops("submit")[0]
+    ref.write_bytes(b"changed-reference")
+    r.profile.prompt_prefix_gpt = "changed-prefix"
+    for _ in range(60):
+        clock.sleep(2)
+        r._tick()
+        if r.finished:
+            break
+    second = bridge.ops("submit")[1]
+    assert (second["prompt"], second["images"]) == (first["prompt"], first["images"])
+    assert (out / "a.png").exists()
+    assert len(r._sent_keys) == 1
+    assert len((out / "_審查紀錄.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+@pytest.mark.parametrize("reply", ["目前無法完成圖片生成。", "內容審查拒絕，分類 sexual。", "涉及色情"])
+def test_broad_refusals_do_not_restart_session(env, reply):
+    r, bridge, events, *_ = make(env, section("a"), {"a": [{"state": "refused", "reply": reply}]})
+    r.run()
+    assert len(bridge.ops("submit")) == 1
+
+
+def test_moderation_negative_statement_is_not_a_block():
+    assert not runner_mod.is_moderation_blocked("已通過輸入審查階段，沒有被安全系統攔截。")
+
+
+def test_random_runner_obeys_exclusions_and_run_quota(env):
+    import random
+    from jobs import build_jobs
+    r, bridge, events, md, out, _ = make(env, "".join(section(t) for t in "abcd"), tabs=1, delay=0)
+    r.profile.random_order = True
+    r._apply_profile(r.profile)
+    r.scheduler.rng = random.Random(0)
+    r.excluded = {build_jobs(r.profile.rows, "")[0][3].key}
+    r.max_jobs = 2
+    r.run()
+    sends = [s["prompt"] for s in bridge.ops("submit")]
+    assert sends[0] == "prompt for b"
+    assert len(sends) == len(set(sends)) == 2
+    assert "prompt for d" not in sends
+
+
+def test_moderation_pending_retry_respects_pause_stop_and_original_timeout(env):
+    from jobs import build_jobs
+    r, bridge, events, md, out, clock = make(env, section("a"),
+        {"a": [{"state": "text", "reply": "moderation_blocked"}]}, tabs=1, delay=30)
+    r.job_timeout = 60
+    r._start(build_jobs(r.profile.rows, "")[0][0])
+    r.pause()
+    for _ in range(2):
+        clock.sleep(6)
+        r._tick()
+    assert len(bridge.ops("submit")) == 1
+    assert r._moderation_pending
+    clock.sleep(61)
+    r.resume()
+    r._tick()
+    assert len(bridge.ops("submit")) == 1
+    assert list(r.scheduler.failed_this_run.values()) == ["timeout"]
+
+
+def test_moderation_retry_keeps_snapshot_if_new_tab_temporarily_fails(env):
+    from jobs import build_jobs
+    r, bridge, events, md, out, clock = make(env, section("a"),
+        {"a": [{"state": "text", "reply": "moderation_blocked"}] * 2 + [{"state": "image"}]}, tabs=1, delay=30)
+    r._start(build_jobs(r.profile.rows, "")[0][0])
+    for _ in range(2):
+        clock.sleep(6)
+        r._tick()
+    def fail_once(op, kw):
+        if op == "openTab":
+            bridge.on_call = None
+            raise BridgeError("TIMEOUT")
+    bridge.on_call = fail_once
+    clock.sleep(30)
+    r._tick()
+    r.profile.prompt_prefix_gpt = "changed-prefix"
+    r.resume()
+    for _ in range(20):
+        clock.sleep(6)
+        r._tick()
+        if r.finished:
+            break
+    assert [s["prompt"] for s in bridge.ops("submit")] == ["prompt for a"] * 2
+
+
 def test_refused_written_to_failure_list_with_reply(env):
     from failures import read_failures
     reply = "非常抱歉，但我們創作的圖像可能違反了我們關於裸露、性或色情內容的防範機制。"

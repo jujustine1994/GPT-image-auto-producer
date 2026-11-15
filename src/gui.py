@@ -264,19 +264,14 @@ class ToolApp:
         specs = [("同時分頁", self.tabs_var, 1, big), ("間隔最短(秒)", self.delay_min_var, 0, big),
                  ("最長(秒)", self.delay_max_var, 0, big), ("上限等待(分)", self.limit_wait_var, 1, big),
                  ("單張逾時(分)", self.timeout_var, 1, big)]
-        # 數字一行、補送文字一行，窄螢幕才不會被切掉
-        line1, line2 = ttk.Frame(rf), ttk.Frame(rf)
+        # 補送文字統一在設定彈窗編輯，主畫面只保留節奏數字。
+        line1 = ttk.Frame(rf)
         line1.pack(fill="x")
-        line2.pack(fill="x", pady=(4, 0))
         for text, var, lo, hi in specs:
             ttk.Label(line1, text=text).pack(side="left", padx=(6, 2))
             sp = ttk.Spinbox(line1, from_=lo, to=hi, textvariable=var, width=5, font=F)
             sp.pack(side="left")
             self._lockable.append(sp)
-        ttk.Label(line2, text="沒出圖時補送：").pack(side="left", padx=(6, 2))
-        e = ttk.Entry(line2, textvariable=self.followup_var, font=FS)
-        e.pack(side="left", fill="x", expand=True)
-        self._lockable.append(e)
         self._build_wiro_tab(self.wiro_tab)
 
         # 單次預約與操作按鈕
@@ -302,6 +297,14 @@ class ToolApp:
         ttk.Label(self.clock_frame, text="（03:00 或 0300；已過則明天）").pack(side="left")
         self._lockable += [self.cmb_start_mode, self.delay_input, self.clock_input]
         self._profile_widgets += [self.cmb_start_mode, self.delay_input, self.clock_input]
+        order_frame = ttk.Frame(schedule)
+        order_frame.pack(side="right")
+        ttk.Label(order_frame, text="生圖順序：").pack(side="left")
+        self.order_var = tk.StringVar(value="依序")
+        self.order_combo = ttk.Combobox(order_frame, textvariable=self.order_var,
+                                       values=("依序", "隨機"), state="readonly", width=6)
+        self.order_combo.pack(side="left")
+        self._lockable.append(self.order_combo)
         bf = ttk.Frame(actions)
         bf.pack()
         self.btn_scan = ttk.Button(bf, text="掃描", command=self._scan, width=10)
@@ -740,12 +743,23 @@ class ToolApp:
                   "成功後保留歷史次數。需要重新累計時，將 MD 的次數改成 0。",
                   font=FS, justify="left", wraplength=650).pack(anchor="w")
 
+        tab_followup = ttk.Frame(nb, padding=12)
+        nb.add(tab_followup, text=" 沒出圖時補送 ")
+        followup_var = tk.StringVar(value=self.followup_var.get())
+        ttk.Label(tab_followup, text="只回文字、沒有圖片時送出的文字：", font=FS).pack(anchor="w")
+        ttk.Entry(tab_followup, name="followup_text", textvariable=followup_var,
+                  font=FS).pack(fill="x", pady=(8, 12))
+        ttk.Label(tab_followup, text="每張最多補送 1 次。違規被拒時的文字請到「違規被拒重試」分開設定。\n"
+                  "執行中的任務沿用開始時的設定，修改後請停止再重新開始。",
+                  font=FS, justify="left", wraplength=650).pack(anchor="w")
+
         if initial_tab == "r18":
             nb.select(1)
         elif initial_tab == "failures":
             nb.select(2)
 
         def _reset_defaults():
+            followup_var.set(Profile().followup_text)
             failure_var.set(Profile().failure_limit)
             limit_var.set(Profile().r18_retry_limit)
             text_var.set(Profile().r18_retry_text)
@@ -765,6 +779,7 @@ class ToolApp:
                 nb.select(2)
                 return
             self.failure_limit_var.set(failure_limit)
+            self.followup_var.set(followup_var.get().strip() or Profile().followup_text)
             try:
                 val = int(limit_var.get())
             except (tk.TclError, ValueError):
@@ -784,6 +799,8 @@ class ToolApp:
             window.destroy()
 
         def _has_changes():
+            if followup_var.get().strip() != self.followup_var.get().strip():
+                return True
             try:
                 if int(failure_var.get()) != self.failure_limit_var.get():
                     return True
@@ -842,7 +859,7 @@ class ToolApp:
         self._show_settings_dialog(initial_tab="r18")
 
     def _all_vars(self):
-        out = [self.mode_var, self.shared_ref_var, self.tabs_var, self.delay_min_var, self.delay_max_var,
+        out = [self.mode_var, self.order_var, self.shared_ref_var, self.tabs_var, self.delay_min_var, self.delay_max_var,
                self.limit_wait_var, self.timeout_var, self.followup_var,
                self.prompt_prefix_gpt_var, self.prompt_prefix_grok_var, self.prompt_prefix_gemini_var,
                self.r18_retry_limit_var, self.r18_retry_text_var, self.r18_keywords_var, self.failure_limit_var,
@@ -876,6 +893,7 @@ class ToolApp:
         self._loading = True
         try:
             self.mode_var.set(MODE_LABELS.get(p.provider, MODE_LABELS["gpt"]))
+            self.order_var.set("隨機" if p.random_order else "依序")
             self.prompt_prefix_gpt_var.set(p.prompt_prefix_gpt)
             self.prompt_prefix_grok_var.set(p.prompt_prefix_grok)
             self.prompt_prefix_gemini_var.set(p.prompt_prefix_gemini)
@@ -912,6 +930,7 @@ class ToolApp:
             except (tk.TclError, ValueError):
                 return default
         p = Profile(
+            random_order=self.order_var.get() == "隨機",
             provider=next((key for key, label in MODE_LABELS.items() if label == self.mode_var.get()), "gpt"),
             prompt_prefix_gpt=self.prompt_prefix_gpt_var.get().strip(),
             prompt_prefix_grok=self.prompt_prefix_grok_var.get().strip(),
@@ -1226,7 +1245,7 @@ class ToolApp:
         state = "disabled" if running else "normal"
         for w in self._lockable:
             try:
-                readonly = w in (self.cmb_profile, self.cmb_mode, self.cmb_start_mode) or (
+                readonly = w in (self.cmb_profile, self.cmb_mode, self.cmb_start_mode, self.order_combo) or (
                     isinstance(w, ttk.Combobox) and w in self._wiro_param_widgets)
                 w.configure(state="readonly" if readonly and not running else state)
             except tk.TclError:
@@ -1247,7 +1266,7 @@ class ToolApp:
             if w in self._profile_widgets:
                 continue
             try:
-                w.configure(state="normal" if editable else "disabled")
+                w.configure(state=("readonly" if w is self.order_combo else "normal") if editable else "disabled")
             except tk.TclError:
                 pass
 

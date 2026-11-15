@@ -247,6 +247,24 @@ def test_web_start_passes_max_jobs(app, monkeypatch):
     assert captured["max_jobs"] == 3
 
 
+def test_random_order_control_roundtrips_profile(app):
+    from profiles import load_profile, Profile
+    assert app._ui_to_profile().random_order is False
+    app.order_combo.set("隨機")
+    app._flush_save()
+    assert load_profile(gui.PROFILES_DIR, app.profile_name).random_order is True
+    app._profile_to_ui(Profile(random_order=True))
+    assert app.order_combo.get() == "隨機"
+    app._profile_to_ui(Profile())
+    assert app.order_combo.get() == "依序"
+    app._set_running_ui(True)
+    assert str(app.order_combo.cget("state")) == "disabled"
+    app._set_settings_editable(True)
+    assert str(app.order_combo.cget("state")) == "readonly"
+    app._set_running_ui(False)
+    assert str(app.order_combo.cget("state")) == "readonly"
+
+
 def test_r18_settings_dialog_opens(app):
     app.r18_retry_limit_var.set(2)
     app.r18_retry_text_var.set("自訂被拒重試")

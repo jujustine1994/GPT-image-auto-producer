@@ -207,8 +207,8 @@ export async function pageCommand(cfg, action, args) {
       if (has(limitSource, cfg.limitPatterns)) return {state: 'limit', message: limitSource.slice(0, 500), url};
       if (!text) return {state: 'generating', url, turnCount: all.length};
       // reply 給工具寫進輸出資料夾的 _失敗清單.md（例如 R18 被擋的原文）
-      if (has(text, cfg.refusePatterns)) return {state: 'refused', url, reply: text.slice(0, 300)};
-      return {state: 'text', url, reply: text.slice(0, 300)};
+      if (has(text, cfg.refusePatterns)) return {state: 'refused', url, reply: text};
+      return {state: 'text', url, reply: text};
     }
     case 'fetchImage': {
       const all = turns();

@@ -18,6 +18,33 @@ def test_picks_first_ready_in_row_order():
     assert sched().next_job(jobs, 0).tag == "b"
 
 
+def test_random_order_only_picks_eligible_jobs_without_repeats():
+    import random
+    s = sched(tabs=10, delay=0)
+    s.random_order = True
+    s.rng = random.Random(0)
+    jobs = [job("excluded", SKIPPED), job("a"), job("b"), job("c", row=1)]
+    picked = []
+    for _ in range(3):
+        chosen = s.next_job(jobs, 0)
+        picked.append(chosen.tag)
+        s.on_done(chosen.key)
+    assert picked == ["b", "c", "a"]
+    assert s.next_job(jobs, 0) is None
+
+
+def test_random_order_preserves_delay_pause_and_priority():
+    s = sched()
+    s.random_order = True
+    jobs = [job("a"), job("b")]
+    s.on_sent(jobs[0].key, 100)
+    assert s.next_job(jobs, 129, priority_keys={jobs[1].key}) is None
+    s.paused = True
+    assert s.next_job(jobs, 130, priority_keys={jobs[1].key}) is None
+    s.paused = False
+    assert s.next_job(jobs, 130, priority_keys={jobs[1].key}).tag == "b"
+
+
 def test_respects_tab_limit():
     s, jobs = sched(tabs=2), [job("a"), job("b"), job("c")]
     s.on_started(jobs[0].key)

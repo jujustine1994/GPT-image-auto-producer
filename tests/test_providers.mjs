@@ -28,3 +28,36 @@ test('unknown page actions are rejected without touching the page', async () => 
     assert.deepEqual(reply, {ok: false, reason: 'unknown_action'});
   }
 });
+
+test('GPT status preserves the full latest assistant reply and prioritizes image and limit', async () => {
+  const {CONFIG, pageCommand} = PROVIDERS.gpt;
+  const oldDocument = globalThis.document;
+  const oldLocation = globalThis.location;
+  let text = '一般說明。'.repeat(100) + '錯誤代碼：moderation_blocked';
+  let images = [];
+  const turn = {
+    querySelectorAll: selector => selector === 'img' ? images : [],
+    cloneNode: () => ({innerText: text, querySelectorAll: () => []}),
+  };
+  globalThis.document = {
+    title: '',
+    querySelector: () => null,
+    querySelectorAll: selector => selector === CONFIG.turn ? [turn] : [],
+  };
+  globalThis.location = {href: 'https://chatgpt.com/c/fixture'};
+  try {
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).reply, text);
+    text += ' 無法生成';
+    const refusal = await pageCommand(CONFIG, 'status', {afterTurn: 0});
+    assert.equal(refusal.state, 'refused');
+    assert.equal(refusal.reply, text);
+    images = [{complete: true, naturalWidth: 512, naturalHeight: 512, closest: () => null}];
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'image');
+    images = [];
+    text += ' 圖片生成速率限制';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
+  } finally {
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+  }
+});

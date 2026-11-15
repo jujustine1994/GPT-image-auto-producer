@@ -23,20 +23,26 @@ class Scheduler:
         self.paused = False
         self.limit_until: float | None = None
         self.next_send_at = 0.0
+        self.random_order = False
 
     def _eligible(self, job) -> bool:
         k = job.key
         return (job.status == READY and k not in self.running
                 and k not in self.failed_this_run and k not in self.done_this_run)
 
-    def next_job(self, jobs, now: float):
+    def next_job(self, jobs, now: float, priority_keys=()):
         if self.limit_until is not None:
             if now < self.limit_until:
                 return None
             self.limit_until = None
         if self.paused or len(self.running) >= self.tabs or now < self.next_send_at:
             return None
-        return next((j for j in jobs if self._eligible(j)), None)
+        candidates = [j for j in jobs if self._eligible(j)]
+        priority = [j for j in candidates if j.key in priority_keys]
+        candidates = priority or candidates
+        if not candidates:
+            return None
+        return self.rng.choice(candidates) if self.random_order else candidates[0]
 
     def on_started(self, key: str) -> None:
         self.running.add(key)

@@ -2,8 +2,10 @@
 
 MD 只寫累計失敗次數、不寫失敗原因，所以另存這份給人看、拿去改 prompt。
 同一份 MD 的同一個 tag 只留最新一列；之後成功產出就自動移除，全部成功就刪掉檔案。
+審查事件另追加至 `_審查紀錄.jsonl`，成功後仍保留。
 """
 import re
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +20,15 @@ HEADER = ("# 失敗清單\n\n"
           "|---|---|---|---|---|\n")
 _COLUMNS = ("time", "md", "tag", "reason", "reply")
 _SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def record_moderation(out_dir, md_path, tag, provider, attempt, reply, conversation_url, when):
+    """永久保留審查事件；成功後不隨失敗清單移除。回覆為站台自述、非驗證過的診斷。"""
+    record = {"time": when.isoformat(timespec="seconds"), "md_path": str(md_path),
+              "tag": tag, "provider": provider, "attempt": attempt,
+              "reply": reply, "conversation_url": conversation_url}
+    with (Path(out_dir) / "_審查紀錄.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def _cell(text: str) -> str:

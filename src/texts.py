@@ -27,6 +27,7 @@ REASON_TEXT = {
     "no_image": "補送後仍沒有出圖",
     "refused": "被 ChatGPT 拒絕",
     "refused_r18": "被 ChatGPT 拒絕（R18）",
+    "moderation_blocked": "審查攔截（換新對話重送後仍被攔截，本輪跳過）",
     "timeout": "逾時沒出圖",
     "tab_lost": "工具分頁被關掉或導走",
     "error": "執行錯誤（看 log）",

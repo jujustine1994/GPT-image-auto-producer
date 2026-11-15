@@ -26,6 +26,7 @@ class Profile:
     limit_wait_min: int = 60
     job_timeout_min: int = 10
     followup_text: str = "請直接生成圖片，不要提問。"
+    random_order: bool = False       # 從目前可執行且勾選的需求隨機挑下一張
     provider: str = "gpt"            # 網頁生圖分頁的模式（gpt／grok／gemini）
     prompt_prefix_gpt: str = ""      # 各生圖模式的自訂前綴 Prompt
     prompt_prefix_grok: str = ""
