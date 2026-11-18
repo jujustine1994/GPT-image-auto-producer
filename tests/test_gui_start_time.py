@@ -304,3 +304,65 @@ def test_failure_settings_save_and_scan(app):
     assert load_profile(gui.PROFILES_DIR, app.profile_name).failure_limit == 0
     app._scan()
     assert app._jobs[0].status == "ready"
+
+
+def test_path_entries_scroll_to_right_end_and_preserve_manual_editing(app, monkeypatch):
+    from profiles import Profile, QueueRow
+    long_base = r"C:\Users\CTH\Documents\Game\VeryLongProjectName\SubFolder\NestedFolder\AnotherLevel"
+    long_shared = long_base + r"\SharedCharactersReferenceFolder\SubDirectory"
+    long_md = long_base + r"\prompts\chapter_01_very_long_filename.md"
+    long_out = long_base + r"\outputs\chapter_01_output_folder"
+    long_ref = long_base + r"\refs\chapter_01_reference_folder"
+
+    app.root.deiconify()
+    app.root.geometry("1100x850")
+    app.root.update()
+
+    p = Profile(shared_ref_dir=long_shared, rows=[QueueRow(md_path=long_md, out_dir=long_out, ref_dir=long_ref)])
+    app._profile_to_ui(p)
+    app.root.update()
+
+    # 共用參考圖與第 1 列三個路徑框皆應捲動至最右側（顯示檔名／末層資料夾）
+    shared_entry = app._path_entries[0]
+    md_entry, out_entry, ref_entry = app._path_entries[1:4]
+    for entry in (md_entry, out_entry, ref_entry):
+        lo, hi = entry.xview()
+        assert lo > 0.0
+        assert hi == pytest.approx(1.0)
+    assert shared_entry.xview()[1] == pytest.approx(1.0)
+
+    # 視窗縮窄後仍維持靠右顯示
+    app.root.geometry("900x850")
+    app.root.update()
+    for entry in (shared_entry, md_entry, out_entry, ref_entry):
+        lo, hi = entry.xview()
+        assert lo > 0.0
+        assert hi == pytest.approx(1.0)
+
+    # 聚焦編輯中改動內容時不搶回捲動；離開焦點後自動捲回最右邊
+    md_entry.focus_force()
+    app.root.update()
+    assert md_entry.focus_get() is md_entry
+    md_entry.icursor(0)
+    md_entry.xview(0)
+    app.root.update()
+    md_entry.insert(0, "X")
+    app.root.update()
+    assert md_entry.xview()[0] == pytest.approx(0.0)
+    out_entry.focus_force()
+    app.root.update()
+    assert md_entry.xview()[1] == pytest.approx(1.0)
+
+    # 即使原本聚焦在欄位上，透過選擇對話框或上下移動列仍會強制捲回最右邊
+    md_entry.focus_force()
+    md_entry.xview(0)
+    app.root.update()
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: long_base + r"\picked_new_file.md")
+    app._pick_md(app.rows[0]["md_path"], md_entry)
+    app.root.update()
+    assert md_entry.xview()[1] == pytest.approx(1.0)
+
+    app._move_row(0, 1)
+    app.root.update()
+    row2_md_entry = app._path_entries[4]
+    assert row2_md_entry.xview()[1] == pytest.approx(1.0)

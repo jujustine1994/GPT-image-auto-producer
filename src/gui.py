@@ -69,6 +69,7 @@ class ToolApp:
         self._excluded: set[str] = set()  # 狀態清單取消勾選的 job key；只在這次開著工具時有效
         self._jobs = []                   # 狀態清單目前顯示的段落（已套用勾選）
         self._errors = []
+        self._path_entries = []           # 路徑輸入框（預設顯示最右側檔名／資料夾）
 
         self._apply_fonts()
         self._build_ui()
@@ -204,7 +205,8 @@ class ToolApp:
         self.shared_ref_var = tk.StringVar()
         e = ttk.Entry(ref, textvariable=self.shared_ref_var, font=F)
         e.pack(side="left", fill="x", expand=True)
-        b = ttk.Button(ref, text="選擇…", command=lambda: self._pick_dir(self.shared_ref_var))
+        self._bind_path_entry(e, self.shared_ref_var)
+        b = ttk.Button(ref, text="選擇…", command=lambda e=e: self._pick_dir(self.shared_ref_var, e))
         b.pack(side="left", padx=(4, 0))
         self._lockable += [e, b]
 
@@ -228,8 +230,9 @@ class ToolApp:
             for key, picker in (("md_path", self._pick_md), ("out_dir", self._pick_dir), ("ref_dir", self._pick_dir)):
                 ent = ttk.Entry(qf, textvariable=v[key], font=FS, width=24)
                 ent.grid(row=r, column=col, sticky="ew", padx=2, pady=1)
+                self._bind_path_entry(ent, v[key])
                 btn = ttk.Button(qf, text="…", width=3, style="Row.TButton",
-                                 command=lambda var=v[key], p=picker: p(var))
+                                 command=lambda var=v[key], p=picker, e=ent: p(var, e))
                 btn.grid(row=r, column=col + 1, padx=(0, 6))
                 widgets += [ent, btn]
                 col += 2
@@ -920,6 +923,7 @@ class ToolApp:
                 v["md_path"].set(row.md_path)
                 v["out_dir"].set(row.out_dir)
                 v["ref_dir"].set(row.ref_dir)
+            self._scroll_all_path_entries()
         finally:
             self._loading = False
 
@@ -999,6 +1003,28 @@ class ToolApp:
 
     # ---- 佇列列操作 ----
 
+    @staticmethod
+    def _scroll_entry_end(entry: ttk.Entry, force: bool = False):
+        """讓路徑欄顯示最右邊（檔名／最後一層資料夾），編輯中不搶捲動。"""
+        try:
+            if not entry.winfo_exists():
+                return
+            if not force and entry.focus_get() is entry:
+                return
+            entry.xview_moveto(1.0)
+        except (tk.TclError, KeyError):
+            pass
+
+    def _bind_path_entry(self, entry: ttk.Entry, var: tk.StringVar):
+        self._path_entries.append(entry)
+        var.trace_add("write", lambda *_, e=entry: self.root.after_idle(lambda: self._scroll_entry_end(e)))
+        entry.bind("<FocusOut>", lambda _ev, e=entry: self._scroll_entry_end(e, force=True), add="+")
+        entry.bind("<Configure>", lambda _ev, e=entry: self._scroll_entry_end(e), add="+")
+
+    def _scroll_all_path_entries(self):
+        for entry in self._path_entries:
+            self.root.after_idle(lambda e=entry: self._scroll_entry_end(e, force=True))
+
     def _row_values(self, i):
         return {k: var.get() for k, var in self.rows[i].items()}
 
@@ -1012,19 +1038,25 @@ class ToolApp:
             a, b = self._row_values(i), self._row_values(j)
             self._set_row(i, b)
             self._set_row(j, a)
+            self._scroll_all_path_entries()
 
     def _clear_row(self, i):
         self._set_row(i, {"enabled": True, "md_path": "", "out_dir": "", "ref_dir": ""})
+        self._scroll_all_path_entries()
 
-    def _pick_md(self, var):
+    def _pick_md(self, var, entry=None):
         path = filedialog.askopenfilename(parent=self.root, filetypes=[("Markdown", "*.md"), ("全部檔案", "*.*")])
         if path:
             var.set(os.path.normpath(path))
+            if entry is not None:
+                self.root.after_idle(lambda e=entry: self._scroll_entry_end(e, force=True))
 
-    def _pick_dir(self, var):
+    def _pick_dir(self, var, entry=None):
         path = filedialog.askdirectory(parent=self.root)
         if path:
             var.set(os.path.normpath(path))
+            if entry is not None:
+                self.root.after_idle(lambda e=entry: self._scroll_entry_end(e, force=True))
 
     # ---- 掃描與狀態清單 ----
 

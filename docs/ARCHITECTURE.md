@@ -24,7 +24,7 @@
 - tkinter 單一視窗：設定、掃描（預覽）、開始（＝掃描＋開始）／暫停／停止／立即恢復、狀態清單＋執行紀錄並排、連線燈；視窗依螢幕大小開（支援 200% 縮放）
 - 補送文字統一在設定彈窗編輯：「沒出圖時補送」編輯 `followup_text`，「違規被拒重試」獨立編輯 `r18_retry_text`，主畫面不再顯示補送文字欄位。取消不套用草稿；兩組設定皆在下一次開始時由 Runner 複製使用。
 - 狀態清單勾選：GUI 記憶體保存取消勾選的 job key（`ToolApp._excluded`，不存設定檔、不寫 MD），開始／繼續時交給 `Runner(excluded=…)`；`jobs.apply_selection` 把這些待跑段落改成 `skipped`／`unchecked`，Runner 每次掃描都套用，GUI 顯示時也以畫面勾選為準。「從第 N 張開始」以清單序號取消前面可勾選的段落。執行中鎖住，暫停時可改。
-- 路徑欄位經 `profiles.normalize` → `clean_path` 去頭尾空白與引號（含全形引號）。
+- 路徑欄位經 `profiles.normalize` → `clean_path` 去頭尾空白與引號（含全形引號）；GUI 路徑輸入框（共用參考圖與佇列各列）於載入、選檔、移列、視窗縮放及失焦時自動捲動至最右側，聚焦編輯期間不搶捲動。
 - 本次張數上限：`Runner(max_jobs=M)`／`resume(..., max_jobs)`，以本輪成功送出的不同 job key 計數（`_sent_keys`；額度等待、冷卻後重送同一張不重複計），送滿就不再派新的，進行中的跑完即結束。GUI 欄位只在本次開著工具時有效，兩種生圖方式共用。
 - 生圖方式分頁（`ttk.Notebook`，`Profile.engine`＝web／wiro）：設定檔、共用參考圖、佇列、狀態清單、執行紀錄在分頁外共用；執行中（含暫停、等連線、預約）以 `_lock_tabs` 停用另一個分頁，兩種方式不能同時跑。「已處理」兩邊共用。
 - 存圖：頁面內 `fetch(blob:)` 取原始檔，PNG 原樣寫入；實測與 ChatGPT 下載鈕存的檔案 SHA256 相同
