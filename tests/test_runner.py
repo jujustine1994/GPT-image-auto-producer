@@ -159,6 +159,31 @@ def test_happy_path_saves_png_and_marks_done(env):
     assert bridge.ops("closeTabs")
 
 
+def test_gpt_reloads_stalled_reply_without_resending_and_saves_both_images(env, monkeypatch):
+    runner, bridge, events, md, out, _ = make(env, section("two"))
+    original_command = bridge.command
+
+    def command(op, **kwargs):
+        if op == "reload":
+            bridge.calls.append((op, kwargs))
+            return {"reloaded": True}
+        if op == "status" and not bridge.ops("reload"):
+            bridge.calls.append((op, kwargs))
+            return {"state": "generating", "turnCount": 1,
+                    "url": "https://chatgpt.com/c/abc"}
+        if op == "fetchImage":
+            return {"images": [{"b64": PNG}, {"b64": PNG}], "count": 2}
+        return original_command(op, **kwargs)
+
+    monkeypatch.setattr(bridge, "command", command)
+    runner.run()
+
+    assert len(bridge.ops("submit")) == len(bridge.ops("reload")) == 1
+    assert sorted(path.name for path in out.glob("*.png")) == ["two.png", "two_02.png"]
+    assert "- 已處理：true" in md.read_text(encoding="utf-8")
+    assert job_events(drain(events), "done") == ["two"]
+
+
 @pytest.mark.parametrize("reply", [
     "錯誤類型：moderation_blocked（sexual）",
     "圖片生成系統在輸入審查階段拒絕了原始 Prompt。",

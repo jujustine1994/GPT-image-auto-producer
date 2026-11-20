@@ -37,6 +37,7 @@ FAILURE_COOLDOWN = 600  # 連續失敗第一次先休息 10 分鐘再重送（�
 TICK = 2.0
 STATUS_EVERY = 5.0
 RELOAD_AFTER = 30  # 頁面已回覆（不在生成中）但圖片沒渲染（例如 Grok 縮小視窗）時，每隔這麼多秒重新整理分頁一次
+GPT_REPLY_RELOAD_AFTER = 120  # 已送出、原對話仍只有使用者回合時，補載一次原對話
 TIMEOUTS = {"reload": 60, "openTab": 60, "submit": 240, "followUp": 120, "status": 20, "fetchImage": 60,
             "closeTab": 30, "closeTabs": 30}
 
@@ -330,6 +331,7 @@ class Runner(threading.Thread):
         slot.followed_up = False
         slot.r18_retries = 0
         slot.conv_url = None
+        slot.reloaded_at = 0.0
         slot.submission = None
 
     def _needs_user(self, reason):
@@ -505,9 +507,19 @@ class Runner(threading.Thread):
             slot.conv_url = url
             self.store.set_conversation(job.key, url)
         state = st.get("state")
-        if st.get("waitingImage") and now - max(slot.sent_at, slot.reloaded_at) >= RELOAD_AFTER:
+        stalled_gpt_reply = (
+            self.failure_provider == "gpt" and state == "generating"
+            and slot.conv_url and url == slot.conv_url and not slot.followed_up
+            and st.get("turnCount") == slot.after_turn + 1
+            and not slot.reloaded_at
+            and now - slot.sent_at >= GPT_REPLY_RELOAD_AFTER
+        )
+        if stalled_gpt_reply or (st.get("waitingImage") and now - max(slot.sent_at, slot.reloaded_at) >= RELOAD_AFTER):
             slot.reloaded_at = now
-            self._log(f"{job.tag} -> image not rendered yet, reloading tab")
+            if stalled_gpt_reply:
+                self._log(f"{job.tag} -> GPT assistant turn missing, reloading original conversation")
+            else:
+                self._log(f"{job.tag} -> image not rendered yet, reloading tab")
             try:
                 self._cmd("reload", tabId=slot.tab_id)
             except BridgeError as e:
@@ -609,7 +621,12 @@ class Runner(threading.Thread):
         job = slot.job
         try:
             result = self._cmd("fetchImage", tabId=slot.tab_id)
-            data = base64.b64decode(result["b64"])
+            images = result.get("images")
+            if images is None:
+                images = [result]
+            if not images:
+                raise ValueError("empty image list")
+            data = [base64.b64decode(image["b64"], validate=True) for image in images]
         except (BridgeError, KeyError, ValueError) as e:
             self._fail(slot, "error", f"fetchImage -> {getattr(e, 'code', type(e).__name__)}", close=True)
             return
@@ -618,10 +635,13 @@ class Runner(threading.Thread):
     def _save_result(self, slot, data, count=1):
         """存 PNG → 寫回 MD「已處理」→ 標完成。網頁與 API 模式共用。"""
         job = slot.job
-        if count > 1:
+        images = data if isinstance(data, list) else [data]
+        if count > len(images):
             self._log(f"{job.tag} -> {count} images returned, saved the first", "WARN")
+        saved_paths = []
         try:
-            saved_path = save_png(data, output_path(job))
+            for image in images:
+                saved_paths.append(save_png(image, output_path(job)))
         except ValueError:
             self._fail(slot, "error", "image decode failed")
             return
@@ -643,7 +663,8 @@ class Runner(threading.Thread):
         self._cooldown_until = None
         self.scheduler.on_done(job.key)
         self._job_event(job, "done")
-        self._log(f"{job.tag} saved as {saved_path.name}, elapsed {elapsed}", "OK")
+        filenames = ", ".join(path.name for path in saved_paths)
+        self._log(f"{job.tag} saved as {filenames}, elapsed {elapsed}", "OK")
         try:
             clear_failure(job.out_dir, job.md_path.name, job.tag)  # 以前失敗過、這次成功了
         except OSError as e:

@@ -214,14 +214,19 @@ export async function pageCommand(cfg, action, args) {
       const all = turns();
       const imgs = all.length ? assistantImages(all[all.length - 1]) : [];
       if (!imgs.length) return {ok: false};
-      const blob = await (await fetch(imgs[0].src)).blob();
-      const b64 = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result).split(',', 2)[1]);
-        r.onerror = () => reject(new Error('read'));
-        r.readAsDataURL(blob);
-      });
-      return {ok: true, mime: blob.type, b64, count: imgs.length};
+      const images = await Promise.all(imgs.map(async img => {
+        const response = await fetch(img.src);
+        if (!response.ok) throw new Error(`image fetch HTTP ${response.status}`);
+        const blob = await response.blob();
+        const b64 = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result).split(',', 2)[1]);
+          r.onerror = () => reject(new Error('read'));
+          r.readAsDataURL(blob);
+        });
+        return {mime: blob.type, b64};
+      }));
+      return {ok: true, images, count: images.length};
     }
     default:
       return {ok: false, reason: 'unknown_action'};
