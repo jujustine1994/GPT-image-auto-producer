@@ -1,11 +1,12 @@
 # CHANGELOG
 
-## 2026-11-21 — 修正 GPT 縮小視窗出圖卻一直 generating
+## 2026-11-21 — 修正 GPT 縮小視窗出圖卻一直 generating、拒絕不補送
 
-- 根因：縮小視窗時頁面 `visibilityState=hidden`，ChatGPT 輸入框的送出鈕卡在「停止」不重繪，`status` 的 `generating()` 因此永遠為真；但最後回合其實已 `complete`、載入旗標熄滅且有可讀圖片，所以從未進入取圖、跑到逾時。實測（臨時需求、縮小原分頁、不重整）：回合約 22 秒 complete、`lastImgs=1`、`stop=true` 持續到逾時；先前紅蘋果／正式佇列 18 筆 timeout 同一症狀。
-- 修正：`extension/providers/chatgpt.js` 的 `status` 在「回合數超過送出前、最後回合 complete、載入旗標熄滅、圖片可讀」時回 `image`，不被過期的停止鈕擋住；回合仍 in_progress、載入板仍在、回合數沒增加時維持 generating。
+- 根因：ChatGPT 頁面同時有兩個輸入框——隱藏殘留的首頁（`data-composer-placement="home"`，尺寸 0×0、送出鈕永遠停在「停止」）與目前對話的（`thread`，可見、正常）。擴充功能用 `querySelector` 永遠抓第一個（home），所以：`generating()` 看到殘留的「停止」永遠為真，圖或文字已出現卻不進 `fetchImage`／不回報 `refused`；補送時文字插進隱藏的 home 輸入框，對話用的輸入框收不到，`send` 找不到送出鈕而報 `send_disabled`（拒絕後補送失效）。與視窗是否縮小、頁面是否 hidden 無關，正常分頁一樣有兩個輸入框。
+- 修正：`extension/providers/chatgpt.js` 新增 `composerEl()`，取「看得見（`getClientRects` 非空）」的輸入框，全部看不見時退回最後一個；`form()`、`loggedOut`、`editorText`、`probe`、`insertPrompt`、`send` 都改用它。
+- 排查中試過且證實無效、已全數撤除：看停止鈕過期後改信回合 complete、點停止鈕釋放、假裝分頁可見、改寫 rAF、還原視窗。
 - 撤除 GPT 自動重新整理（120 秒重載原對話），恢復原分頁持續輪詢；保留同一則回覆的多圖存檔。
-- 驗證：新增 JS 測試（停止鈕過期仍回 image、in_progress／載入板／回合數不足仍 generating）先失敗後通過；Python 287 全過。實機用臨時需求從 Runner＋Chrome 擴充功能、縮小視窗跑「白底藍色杯子」：只 submit 1 次、reload 0 次、原分頁取圖、存成 1,234,537 bytes 的 PNG、MD 寫回已處理：true。未縮小對照與真實雙圖回覆未實測，雙圖僅驗證模擬回傳。
+- 驗證：新增 JS 測試（兩個輸入框時讀可見的那個：拒絕文字→refused、有圖→image、probe 不誤判 generating、全部不可見時退回最後一個）先失敗後通過；Python 287 全過。實機（臨時需求、Python Runner＋Chrome 擴充功能、縮小視窗、原分頁、不重整）：①白底藍色杯子：submit 1 次、reload 0 次、存成 1,132,243 bytes 的 PNG、MD 寫回已處理：true；②要求只用文字回答：讀到文字回覆→`followUp` 補送成功→取圖落檔、MD 已處理：true。未縮小對照與真實拒絕回覆、真實雙圖未實測（雙圖僅驗證模擬回傳；拒絕只驗證了補送機制）。
 
 ## 2026-11-20 — GPT 背景回覆恢復與多圖存檔
 

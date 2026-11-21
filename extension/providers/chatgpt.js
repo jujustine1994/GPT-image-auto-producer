@@ -44,7 +44,13 @@ export async function pageCommand(cfg, action, args) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const has = (text, list) => list.some(p => text.toLowerCase().includes(p.toLowerCase()));
-  const form = () => $(cfg.composer)?.closest('form') || $(cfg.form);
+  // 頁面可能同時有兩個輸入框：隱藏殘留的首頁（home）與目前對話（thread）。
+  // 首頁那個會一直顯示「停止」，必須取「看得見」的那個；全都看不見（尺寸 0）時退回最後一個。
+  const composerEl = () => {
+    const all = $$(cfg.composer);
+    return all.find(e => e.getClientRects().length > 0) || all[all.length - 1] || null;
+  };
+  const form = () => composerEl()?.closest('form') || $(cfg.form);
   const formButtons = () => (form() ? $$('button', form()) : []);
   const label = b => b.getAttribute('aria-label') || '';
 
@@ -52,7 +58,7 @@ export async function pageCommand(cfg, action, args) {
     return /just a moment|請稍候/i.test(document.title) || !!$('iframe[src*="challenges.cloudflare.com"]')
       || !!$('#challenge-form');
   }
-  function loggedOut() { return !!$(cfg.loginButtons) && !$(cfg.composer); }
+  function loggedOut() { return !!$(cfg.loginButtons) && !composerEl(); }
   function generating() {
     return formButtons().some(b => cfg.stopLabels.includes(label(b))) || !!$(cfg.loading);
   }
@@ -88,7 +94,7 @@ export async function pageCommand(cfg, action, args) {
     return $$('aside[role="status"]', form() || document).map(a => a.innerText).join('\n');
   }
   function editorText() {
-    const ed = $(cfg.composer);
+    const ed = composerEl();
     if (!ed) return '';
     // 直接讀取已渲染的文字；脫離頁面的 clone.innerText 可能把多行串成同一行。
     if (!$(cfg.toolPill, ed)) return ed.innerText || '';
@@ -112,7 +118,7 @@ export async function pageCommand(cfg, action, args) {
       return {
         needsUser: needsUser(),
         limit: banner && !has(banner, cfg.limitIgnore) && has(banner, cfg.limitPatterns) ? banner.slice(0, 500) : null,
-        composer: !!$(cfg.composer),
+        composer: !!composerEl(),
         chatMode: chat ? chat.getAttribute('aria-pressed') === 'true' : null,
         toolSelected: !!$(cfg.toolPill),
         menuItem: $$('button,[role^="menuitem"]').some(b => cfg.imageToolTexts.includes(b.innerText.trim().split('\n')[0].trim())),
@@ -158,7 +164,7 @@ export async function pageCommand(cfg, action, args) {
       return {ok: true};
     }
     case 'insertPrompt': {
-      const ed = $(cfg.composer);
+      const ed = composerEl();
       if (!ed) return {ok: false, reason: 'composer_missing'};
       ed.focus();
       const sel = window.getSelection();
@@ -185,7 +191,7 @@ export async function pageCommand(cfg, action, args) {
       return {ok: norm(editorText()) === norm(args.text), editor: norm(editorText()).slice(0, 80)};
     }
     case 'send': {
-      const b = $(cfg.submit);
+      const b = $(cfg.submit, form());
       if (!b || b.disabled) return {ok: false, turnCount: turns().length};
       const before = turns().length;
       b.click();
@@ -196,15 +202,9 @@ export async function pageCommand(cfg, action, args) {
       if (nu) return {state: 'needs_user', message: nu, url: location.href};
       const all = turns();
       const url = location.href;
+      if (generating() || all.length <= args.afterTurn) return {state: 'generating', url, turnCount: all.length};
       const last = all[all.length - 1];
-      const st = last ? $$(cfg.turnState, last).map(x => x.dataset.talvtTurnState).pop() : undefined;
-      // 縮小／背景分頁的送出鈕可能一直停在「停止」（頁面不重繪），所以回合已 complete、載入旗標熄滅、
-      // 圖片也讀得到時，以回合本身為準，不被過期的停止鈕擋住。
-      const finished = all.length > args.afterTurn && st === 'complete' && !$(cfg.loading)
-        && assistantImages(last).length > 0;
-      if (!finished && (generating() || all.length <= args.afterTurn)) {
-        return {state: 'generating', url, turnCount: all.length};
-      }
+      const st = $$(cfg.turnState, last).map(x => x.dataset.talvtTurnState).pop();
       if (st && st !== 'complete') return {state: 'generating', url, turnCount: all.length};
       if (assistantImages(last).length) return {state: 'image', url, turnCount: all.length};
       const text = assistantText(last);

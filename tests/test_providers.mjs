@@ -62,36 +62,41 @@ test('GPT status preserves the full latest assistant reply and prioritizes image
   }
 });
 
-test('GPT status trusts a complete turn with images even when the stop button is stale', async () => {
+test('GPT reads the visible thread composer, not the stale hidden home composer', async () => {
   const {CONFIG, pageCommand} = PROVIDERS.gpt;
   const oldDocument = globalThis.document;
   const oldLocation = globalThis.location;
-  let turnState = 'complete';
-  let loading = false;
-  const image = {complete: true, naturalWidth: 512, naturalHeight: 512, closest: () => null};
+  let text = 'ChatGPT 說：這個要求違反內容政策，我無法生成這張圖片。';
+  let images = [];
+  const stopButton = {getAttribute: () => CONFIG.stopLabels[0]};
+  const idleButton = {getAttribute: () => '開始語音對話'};
+  const homeForm = {querySelectorAll: selector => selector === 'button' ? [stopButton] : []};
+  const threadForm = {querySelectorAll: selector => selector === 'button' ? [idleButton] : []};
+  // 隱藏的 home 輸入框：尺寸 0、殘留「停止」；可見的 thread 輸入框才是目前對話
+  const homeEditor = {closest: () => homeForm, getClientRects: () => []};
+  const threadEditor = {closest: () => threadForm, getClientRects: () => [{}]};
   const turn = {
-    querySelectorAll: selector => selector === 'img' ? [image]
-      : selector === CONFIG.turnState ? [{dataset: {talvtTurnState: turnState}}] : [],
-    cloneNode: () => ({innerText: '', querySelectorAll: () => []}),
+    querySelectorAll: selector => selector === 'img' ? images
+      : selector === CONFIG.turnState ? [{dataset: {talvtTurnState: 'complete'}}] : [],
+    cloneNode: () => ({innerText: text, querySelectorAll: () => []}),
   };
-  const form = {querySelectorAll: selector => selector === 'button'
-    ? [{getAttribute: () => CONFIG.stopLabels[0]}] : []};
   globalThis.document = {
     title: '',
-    querySelector: selector => selector === CONFIG.form ? form : selector === CONFIG.loading && loading ? {} : null,
-    querySelectorAll: selector => selector === CONFIG.turn ? [turn] : [],
+    querySelector: selector => selector === CONFIG.composer ? homeEditor : null,
+    querySelectorAll: selector => selector === CONFIG.composer ? [homeEditor, threadEditor]
+      : selector === CONFIG.turn ? [turn] : [],
   };
   globalThis.location = {href: 'https://chatgpt.com/c/fixture'};
   try {
-    // 背景分頁：送出鈕卡在「停止」，但回合已完成且圖片可讀
+    const refusal = await pageCommand(CONFIG, 'status', {afterTurn: 0});
+    assert.equal(refusal.state, 'refused');
+    assert.match(refusal.reply, /違反內容政策/);
+    images = [{complete: true, naturalWidth: 512, naturalHeight: 512, closest: () => null}];
     assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'image');
-    turnState = 'in_progress';
-    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'generating');
-    turnState = 'complete';
-    loading = true;
-    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'generating');
-    loading = false;
-    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 1})).state, 'generating');
+    assert.equal((await pageCommand(CONFIG, 'probe', {})).generating, false);
+    // 只剩隱藏的輸入框（例如全部尺寸為 0）時退回最後一個，不會變成找不到
+    threadEditor.getClientRects = () => [];
+    assert.equal((await pageCommand(CONFIG, 'probe', {})).composer, true);
   } finally {
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
     if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
