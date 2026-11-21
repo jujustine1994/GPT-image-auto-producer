@@ -159,18 +159,13 @@ def test_happy_path_saves_png_and_marks_done(env):
     assert bridge.ops("closeTabs")
 
 
-def test_gpt_reloads_stalled_reply_without_resending_and_saves_both_images(env, monkeypatch):
-    runner, bridge, events, md, out, _ = make(env, section("two"))
+def test_gpt_saves_both_images_without_reloading(env, monkeypatch):
+    waiting = {"state": "generating", "turnCount": 1}
+    status_script = {"two": [waiting] * 25 + [{"state": "image", "turnCount": 2}]}
+    runner, bridge, events, md, out, _ = make(env, section("two"), status_script)
     original_command = bridge.command
 
     def command(op, **kwargs):
-        if op == "reload":
-            bridge.calls.append((op, kwargs))
-            return {"reloaded": True}
-        if op == "status" and not bridge.ops("reload"):
-            bridge.calls.append((op, kwargs))
-            return {"state": "generating", "turnCount": 1,
-                    "url": "https://chatgpt.com/c/abc"}
         if op == "fetchImage":
             return {"images": [{"b64": PNG}, {"b64": PNG}], "count": 2}
         return original_command(op, **kwargs)
@@ -178,7 +173,8 @@ def test_gpt_reloads_stalled_reply_without_resending_and_saves_both_images(env, 
     monkeypatch.setattr(bridge, "command", command)
     runner.run()
 
-    assert len(bridge.ops("submit")) == len(bridge.ops("reload")) == 1
+    assert len(bridge.ops("submit")) == 1
+    assert not bridge.ops("reload")
     assert sorted(path.name for path in out.glob("*.png")) == ["two.png", "two_02.png"]
     assert "- 已處理：true" in md.read_text(encoding="utf-8")
     assert job_events(drain(events), "done") == ["two"]

@@ -119,8 +119,6 @@ root/
 
 送出前失敗（submit 拋錯）會關掉該分頁的視窗，下一張或按「繼續」時再開新的；成功的分頁會留著給下一張重用。
 
-GPT 網頁模式送出後滿 120 秒，若同一對話仍回報 `generating`、回合數只比送出前多 1，且還未補送文字，會重載原對話一次。重載後沿用原任務的輪詢、完成判斷及逾時，不重送 prompt。
-
 失敗次數依生圖模式分欄（`mdspec.FAILURE_FIELDS`：gpt＝`失敗次數`、grok＝`Grok失敗次數`、gemini＝`Gemini失敗次數`），`Runner.failure_provider` 決定記哪一欄（`WiroRunner` 固定 gpt），`build_jobs(..., provider)` 只判斷該欄是否達門檻。失敗計次與門檻格式以 README「prompt 與處理進度」為正本。`Runner._mark_failed` 在最終失敗時呼叫 `increment_failure`；網頁與 Wiro 共用，次數寫回失敗則暫停提示使用者。`build_jobs(..., failure_limit)` 同時供 GUI 掃描及 Runner 每 tick 掃描使用，達門檻時為 `skipped/failure_limit`，冷卻重送同樣受限。`Profile.failure_limit` 預設 3、0 不限，由設定彈窗「失敗次數」存取。
 
 ### 擴充功能指令協定

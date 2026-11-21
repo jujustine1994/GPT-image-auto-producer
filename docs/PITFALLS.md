@@ -39,3 +39,8 @@
 ## P5: 200% 縮放螢幕上視窗被切
 - **問題**：固定 `geometry("1180x900")`，在 2880x1800（200%）螢幕上只看得到佇列，狀態清單在視窗外、邊框拉不到；Treeview `rowheight=26` 字被切
 - **解法**：視窗依 `winfo_reqheight` 與螢幕高度計算；列高用字型 `linespace + 8`
+
+## P7: 縮小視窗時 GPT 送出鈕卡在「停止」
+- **問題**：縮小（hidden）的 ChatGPT 分頁，送出鈕 aria-label 一直是「停止」，但最後回合 `data-talvt-turn-state` 已是 `complete`、圖片已載入；若 `status` 以停止鈕判生成中，會一直回 `generating` 直到逾時（2026-11-21 實測）
+- **解法**：`status` 以最後回合 complete＋載入旗標熄滅＋圖片可讀為完成依據，不看停止鈕
+- **禁止**：用重載原對話或重送 prompt 當修法；不要讓停止鈕單獨決定「還在生成」

@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2026-11-21 — 修正 GPT 縮小視窗出圖卻一直 generating
+
+- 根因：縮小視窗時頁面 `visibilityState=hidden`，ChatGPT 輸入框的送出鈕卡在「停止」不重繪，`status` 的 `generating()` 因此永遠為真；但最後回合其實已 `complete`、載入旗標熄滅且有可讀圖片，所以從未進入取圖、跑到逾時。實測（臨時需求、縮小原分頁、不重整）：回合約 22 秒 complete、`lastImgs=1`、`stop=true` 持續到逾時；先前紅蘋果／正式佇列 18 筆 timeout 同一症狀。
+- 修正：`extension/providers/chatgpt.js` 的 `status` 在「回合數超過送出前、最後回合 complete、載入旗標熄滅、圖片可讀」時回 `image`，不被過期的停止鈕擋住；回合仍 in_progress、載入板仍在、回合數沒增加時維持 generating。
+- 撤除 GPT 自動重新整理（120 秒重載原對話），恢復原分頁持續輪詢；保留同一則回覆的多圖存檔。
+- 驗證：新增 JS 測試（停止鈕過期仍回 image、in_progress／載入板／回合數不足仍 generating）先失敗後通過；Python 287 全過。實機用臨時需求從 Runner＋Chrome 擴充功能、縮小視窗跑「白底藍色杯子」：只 submit 1 次、reload 0 次、原分頁取圖、存成 1,234,537 bytes 的 PNG、MD 寫回已處理：true。未縮小對照與真實雙圖回覆未實測，雙圖僅驗證模擬回傳。
+
 ## 2026-11-20 — GPT 背景回覆恢復與多圖存檔
 
 - GPT 網頁模式會依頁面順序讀取同一則回覆中符合條件的圖片，再逐張存成 PNG。第二張起沿用同名編號規則，全部存完才將該筆需求標為已處理。

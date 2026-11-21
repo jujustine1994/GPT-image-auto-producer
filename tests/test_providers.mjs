@@ -61,3 +61,39 @@ test('GPT status preserves the full latest assistant reply and prioritizes image
     if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
   }
 });
+
+test('GPT status trusts a complete turn with images even when the stop button is stale', async () => {
+  const {CONFIG, pageCommand} = PROVIDERS.gpt;
+  const oldDocument = globalThis.document;
+  const oldLocation = globalThis.location;
+  let turnState = 'complete';
+  let loading = false;
+  const image = {complete: true, naturalWidth: 512, naturalHeight: 512, closest: () => null};
+  const turn = {
+    querySelectorAll: selector => selector === 'img' ? [image]
+      : selector === CONFIG.turnState ? [{dataset: {talvtTurnState: turnState}}] : [],
+    cloneNode: () => ({innerText: '', querySelectorAll: () => []}),
+  };
+  const form = {querySelectorAll: selector => selector === 'button'
+    ? [{getAttribute: () => CONFIG.stopLabels[0]}] : []};
+  globalThis.document = {
+    title: '',
+    querySelector: selector => selector === CONFIG.form ? form : selector === CONFIG.loading && loading ? {} : null,
+    querySelectorAll: selector => selector === CONFIG.turn ? [turn] : [],
+  };
+  globalThis.location = {href: 'https://chatgpt.com/c/fixture'};
+  try {
+    // 背景分頁：送出鈕卡在「停止」，但回合已完成且圖片可讀
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'image');
+    turnState = 'in_progress';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'generating');
+    turnState = 'complete';
+    loading = true;
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'generating');
+    loading = false;
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 1})).state, 'generating');
+  } finally {
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+  }
+});

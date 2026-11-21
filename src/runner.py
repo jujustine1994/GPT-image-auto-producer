@@ -37,7 +37,6 @@ FAILURE_COOLDOWN = 600  # 連續失敗第一次先休息 10 分鐘再重送（�
 TICK = 2.0
 STATUS_EVERY = 5.0
 RELOAD_AFTER = 30  # 頁面已回覆（不在生成中）但圖片沒渲染（例如 Grok 縮小視窗）時，每隔這麼多秒重新整理分頁一次
-GPT_REPLY_RELOAD_AFTER = 120  # 已送出、原對話仍只有使用者回合時，補載一次原對話
 TIMEOUTS = {"reload": 60, "openTab": 60, "submit": 240, "followUp": 120, "status": 20, "fetchImage": 60,
             "closeTab": 30, "closeTabs": 30}
 
@@ -507,19 +506,9 @@ class Runner(threading.Thread):
             slot.conv_url = url
             self.store.set_conversation(job.key, url)
         state = st.get("state")
-        stalled_gpt_reply = (
-            self.failure_provider == "gpt" and state == "generating"
-            and slot.conv_url and url == slot.conv_url and not slot.followed_up
-            and st.get("turnCount") == slot.after_turn + 1
-            and not slot.reloaded_at
-            and now - slot.sent_at >= GPT_REPLY_RELOAD_AFTER
-        )
-        if stalled_gpt_reply or (st.get("waitingImage") and now - max(slot.sent_at, slot.reloaded_at) >= RELOAD_AFTER):
+        if st.get("waitingImage") and now - max(slot.sent_at, slot.reloaded_at) >= RELOAD_AFTER:
             slot.reloaded_at = now
-            if stalled_gpt_reply:
-                self._log(f"{job.tag} -> GPT assistant turn missing, reloading original conversation")
-            else:
-                self._log(f"{job.tag} -> image not rendered yet, reloading tab")
+            self._log(f"{job.tag} -> image not rendered yet, reloading tab")
             try:
                 self._cmd("reload", tabId=slot.tab_id)
             except BridgeError as e:

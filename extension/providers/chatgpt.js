@@ -196,9 +196,15 @@ export async function pageCommand(cfg, action, args) {
       if (nu) return {state: 'needs_user', message: nu, url: location.href};
       const all = turns();
       const url = location.href;
-      if (generating() || all.length <= args.afterTurn) return {state: 'generating', url, turnCount: all.length};
       const last = all[all.length - 1];
-      const st = $$(cfg.turnState, last).map(x => x.dataset.talvtTurnState).pop();
+      const st = last ? $$(cfg.turnState, last).map(x => x.dataset.talvtTurnState).pop() : undefined;
+      // 縮小／背景分頁的送出鈕可能一直停在「停止」（頁面不重繪），所以回合已 complete、載入旗標熄滅、
+      // 圖片也讀得到時，以回合本身為準，不被過期的停止鈕擋住。
+      const finished = all.length > args.afterTurn && st === 'complete' && !$(cfg.loading)
+        && assistantImages(last).length > 0;
+      if (!finished && (generating() || all.length <= args.afterTurn)) {
+        return {state: 'generating', url, turnCount: all.length};
+      }
       if (st && st !== 'complete') return {state: 'generating', url, turnCount: all.length};
       if (assistantImages(last).length) return {state: 'image', url, turnCount: all.length};
       const text = assistantText(last);
