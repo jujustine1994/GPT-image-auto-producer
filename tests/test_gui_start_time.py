@@ -60,6 +60,50 @@ def test_reservation_does_not_start_early_and_can_be_cancelled(app):
     assert app.runner is None
 
 
+def test_image_sync_confirms_paths_and_threshold_before_writing(app, monkeypatch):
+    md = Path(app.rows[0]["md_path"].get())
+    out = Path(app.rows[0]["out_dir"].get())
+    (out / "test.png").write_bytes(b"image")
+    prompts = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, message, **kw: prompts.append((message, kw)) or len(prompts) == 1)
+    app.sync_row_var.set(0)
+    before = md.read_bytes()
+    app._sync_image_status()
+    assert md.read_bytes() == before
+    assert len(prompts) == 2 and str(md.resolve()) in prompts[0][0] and str(out.resolve()) in prompts[0][0]
+    assert "true：1" in prompts[1][0] and "false：0" in prompts[1][0]
+    assert prompts[1][1]["default"] == "no"
+
+
+def test_image_sync_unavailable_when_paused_or_scheduled(app, monkeypatch):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: pytest.fail("must not ask"))
+    app.runner = object()
+    app._paused = True
+    app._sync_image_status()
+    app.runner = None
+    app._scheduled_at = datetime.now()
+    app._sync_image_status()
+    app._scheduled_at = None
+
+
+@pytest.mark.parametrize("changed,requires_confirmation", [(2, False), (3, True)])
+def test_image_sync_thirty_percent_boundary(app, monkeypatch, changed, requires_confirmation):
+    md = Path(app.rows[0]["md_path"].get())
+    out = Path(app.rows[0]["out_dir"].get())
+    original = "".join(f"### tag{i}\n- 已處理：\n" for i in range(10))
+    md.write_text(original, encoding="utf-8")
+    for i in range(changed):
+        (out / f"tag{i}.png").write_bytes(b"img")
+    questions, summaries = [], []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: questions.append(a) or True)
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: summaries.append(a))
+    app.sync_row_var.set(0)
+    app._sync_image_status()
+    assert len(questions) == (2 if requires_confirmation else 1)
+    assert md.read_text(encoding="utf-8").count("已處理：true") == changed
+    assert len(summaries) == 1
+
+
 def test_due_reservation_starts_once_instead_of_rescheduling(app, monkeypatch):
     class IdleRunner:
         def __init__(self, *args, **kwargs):

@@ -15,8 +15,9 @@ from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 import chrome
 from jobs import QueueRow, apply_selection, build_jobs, is_selectable
 from logger import PROJECT_ROOT, _write_log
+from mdspec import SpecError, apply_image_sync, plan_image_sync
 from profiles import (ROW_COUNT, Profile, delete_profile, get_last, list_profiles, load_profile,
-                      normalize, save_profile, set_last)
+                      clean_path, normalize, save_profile, set_last)
 from runner import Runner
 from store import Store
 from start_time import resolve_start_time
@@ -213,6 +214,10 @@ class ToolApp:
         # 佇列表格
         qf = ttk.LabelFrame(root, text=" 佇列（由上往下跑，最多 10 組） ", padding=6)
         qf.grid(row=2, column=0, sticky="ew", **pad)
+        self.sync_row_var = tk.IntVar(value=-1)
+        self.btn_sync = ttk.Button(qf, text="同步圖片狀態", command=self._sync_image_status)
+        self.btn_sync.grid(row=0, column=8, sticky="e")
+        ttk.Label(qf, text="選取", font=FS).grid(row=0, column=9)
         for col, (text, weight) in enumerate([("#", 0), ("啟用", 0), ("MD 檔", 3), ("", 0),
                                               ("輸出資料夾", 3), ("", 0), ("參考圖（留空用共用）", 2), ("", 0)]):
             if text:
@@ -244,6 +249,7 @@ class ToolApp:
                 w.pack(side="left")
                 widgets.append(w)
             self._lockable += widgets
+            ttk.Radiobutton(qf, variable=self.sync_row_var, value=i).grid(row=r, column=9)
             self.rows.append(v)
 
         # 節奏設定
@@ -1003,6 +1009,37 @@ class ToolApp:
 
     # ---- 佇列列操作 ----
 
+    def _sync_image_status(self):
+        if self.runner is not None or self._scheduled_at is not None or self._connect_deadline is not None:
+            return
+        index = self.sync_row_var.get()
+        if not 0 <= index < len(self.rows):
+            messagebox.showinfo("同步圖片狀態", "請先選擇佇列右側的一列。", parent=self.root)
+            return
+        row = self._row_values(index)
+        md_raw, out_raw = clean_path(row["md_path"]), clean_path(row["out_dir"])
+        if not md_raw or not out_raw:
+            messagebox.showerror("同步圖片狀態", "請填寫該列的 MD 檔和輸出資料夾。", parent=self.root)
+            return
+        md, out = Path(md_raw).resolve(), Path(out_raw).resolve()
+        if not messagebox.askyesno("確認同步路徑", f"MD 檔：\n{md}\n\n輸出資料夾：\n{out}\n\n確認後開始比對？", parent=self.root, default="no"):
+            return
+        try:
+            plan = plan_image_sync(md, out)
+            if not plan.total:
+                messagebox.showinfo("同步圖片狀態", "沒有可同步的有效需求。", parent=self.root)
+                return
+            count = plan.to_true + plan.to_false
+            summary = (f"有效需求：{plan.total} 筆\n改為 true：{plan.to_true} 筆\n"
+                       f"改為 false：{plan.to_false} 筆\n差異率：{count / plan.total:.1%}")
+            if count * 10 >= plan.total * 3 and not messagebox.askyesno(
+                    "確認寫回圖片狀態", summary + "\n\n差異達 30%，確定寫回？", parent=self.root, default="no"):
+                return
+            apply_image_sync(md, plan)
+            messagebox.showinfo("同步完成", summary, parent=self.root)
+        except (OSError, UnicodeError, SpecError) as exc:
+            messagebox.showerror("同步失敗", f"無法同步：{exc}", parent=self.root)
+
     @staticmethod
     def _scroll_entry_end(entry: ttk.Entry, force: bool = False):
         """讓路徑欄顯示最右邊（檔名／最後一層資料夾），編輯中不搶捲動。"""
@@ -1283,6 +1320,7 @@ class ToolApp:
             except tk.TclError:
                 pass
         self.btn_scan.config(state=state)
+        self.btn_sync.config(state=state)
         self.btn_start.config(state=state)
         self.btn_pause.config(state="normal" if running else "disabled", text="暫停")
         self.btn_stop.config(state="normal" if running else "disabled")

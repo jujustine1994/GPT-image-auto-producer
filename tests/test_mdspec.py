@@ -220,3 +220,29 @@ def test_writeback_existing_value_overwritten(tmp_path):
     p = _write(tmp_path, "### a\n- 已處理：  \n".encode("utf-8"))
     mark_done(p, "a")
     assert p.read_text(encoding="utf-8") == "### a\n- 已處理：true\n"
+
+
+def test_sync_image_status_changes_only_done_fields(tmp_path):
+    from mdspec import plan_image_sync, apply_image_sync
+    raw = b"\xef\xbb\xbf" + ("### a\r\n- 已處理：\r\n```prompt\r\n- 已處理：fake\r\n```\r\n"
+        "### b\r\n- 已處理：true\r\n### c\r\n- 已處理：\r\n"
+        "### d\r\n- 已處理：false\r\n").encode()
+    p = _write(tmp_path, raw)
+    (tmp_path / 'a_02.png').write_bytes(b'img')
+    (tmp_path / 'd_01.png').write_bytes(b'not a generated version')
+    plan = plan_image_sync(p, tmp_path)
+    assert (plan.total, plan.to_true, plan.to_false) == (4, 1, 1)
+    apply_image_sync(p, plan)
+    expected = raw.replace('- 已處理：\r\n'.encode(), '- 已處理：true\r\n'.encode(), 1)
+    expected = expected.replace('### b\r\n- 已處理：true'.encode(), '### b\r\n- 已處理：false'.encode())
+    assert p.read_bytes() == expected
+
+
+def test_sync_refuses_changed_md_before_write(tmp_path):
+    from mdspec import plan_image_sync, apply_image_sync
+    p = _write(tmp_path, '### a\n- 已處理：\n'.encode())
+    (tmp_path / 'a.png').write_bytes(b'img')
+    plan = plan_image_sync(p, tmp_path)
+    p.write_bytes(p.read_bytes() + b'external change')
+    with pytest.raises(SpecError):
+        apply_image_sync(p, plan)

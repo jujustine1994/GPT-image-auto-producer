@@ -217,3 +217,60 @@ def mark_done(path: Path, tag: str) -> None:
     lines[target] = f"- {FIELD_DONE}：{VALUE_TRUE}{ending}"
     data = "".join(lines).encode("utf-8")
     atomic_write_bytes(path, (b"\xef\xbb\xbf" if bom else b"") + data)
+
+
+@dataclass(frozen=True)
+class ImageSyncPlan:
+    original: bytes
+    updated: bytes
+    total: int
+    to_true: int
+    to_false: int
+
+
+def plan_image_sync(path: Path, out_dir: Path) -> ImageSyncPlan:
+    """比對需求與原圖／產圖器版本圖；只準備差異，不寫檔。"""
+    raw = Path(path).read_bytes()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw[3:].decode("utf-8") if bom else raw.decode("utf-8")
+    sections = parse_spec(text)
+    if not Path(out_dir).is_dir():
+        raise SpecError("輸出資料夾不存在")
+    names = {p.name for p in Path(out_dir).iterdir() if p.is_file()}
+    lines = text.splitlines(keepends=True)
+    fields = {}
+    current = None
+    for i, kind, payload in _scan(lines):
+        if kind == "heading":
+            current = payload
+        elif kind == "field" and current is not None and payload[0] == FIELD_DONE:
+            if current in fields:
+                raise SpecError(f"已處理欄位重複：{current}")
+            fields[current] = i
+    total = to_true = to_false = 0
+    for section in sections:
+        tag = section.tag
+        if not tag or re.search(r'[\\/:*?"<>|]', tag) or tag.rstrip(' .') != tag or tag not in fields:
+            continue
+        total += 1
+        pattern = re.compile(re.escape(tag) + r'_(?:0[2-9]|[1-9][0-9]+)\.png\Z')
+        exists = f"{tag}.png" in names or any(pattern.fullmatch(name) for name in names)
+        value = section.fields[FIELD_DONE]
+        new_value = "true" if exists and value != "true" else "false" if not exists and value == "true" else None
+        if new_value is None:
+            continue
+        to_true += new_value == "true"
+        to_false += new_value == "false"
+        i = fields[tag]
+        ending = lines[i][len(lines[i].rstrip("\r\n")):]
+        lines[i] = f"- {FIELD_DONE}：{new_value}{ending}"
+    updated = (b"\xef\xbb\xbf" if bom else b"") + "".join(lines).encode("utf-8")
+    return ImageSyncPlan(raw, updated, total, to_true, to_false)
+
+
+def apply_image_sync(path: Path, plan: ImageSyncPlan) -> None:
+    path = Path(path)
+    if path.read_bytes() != plan.original:
+        raise SpecError("需求檔已變更，請重新同步")
+    if plan.updated != plan.original:
+        atomic_write_bytes(path, plan.updated)
