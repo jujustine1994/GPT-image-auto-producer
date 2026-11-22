@@ -34,6 +34,8 @@ export const CONFIG = {
   // 產圖額度上限（刻意不含「工作使用量」：Work 額度用完時對話模式仍可產圖）
   limitPatterns: ['圖片生成速率限制', '生成速率限制', '速率限制', '圖片生成上限','圖像生成上限', '產生圖片的上限', '生成圖片的上限', '已達到上限', '已達上限', '達到使用上限',
     'image generation limit', 'image limit', "You've hit the", 'reached your limit', 'rate limit', 'usage cap', 'hit the limit'],
+  // 組合判斷：同時含「上限」與「重置／小時／分鐘」（例：「已達 Plus 方案的圖像生成要求上限…19 小時後重置」），不依賴固定句型
+  limitCombos: [['上限', '重置'], ['上限', '小時'], ['上限', '分鐘'], ['limit', 'reset']],
   limitIgnore: ['工作使用量', 'Work usage', '使用 Work', 'continue using Work'],
   minImageSize: 200,
 };
@@ -44,6 +46,8 @@ export async function pageCommand(cfg, action, args) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const has = (text, list) => list.some(p => text.toLowerCase().includes(p.toLowerCase()));
+  const isLimit = text => has(text, cfg.limitPatterns)
+    || (cfg.limitCombos || []).some(words => words.every(w => has(text, [w])));
   // 頁面可能同時有兩個輸入框：隱藏殘留的首頁（home）與目前對話（thread）。
   // 首頁那個會一直顯示「停止」，必須取「看得見」的那個；全都看不見（尺寸 0）時退回最後一個。
   const composerEl = () => {
@@ -117,7 +121,7 @@ export async function pageCommand(cfg, action, args) {
       const banner = bannerText();
       return {
         needsUser: needsUser(),
-        limit: banner && !has(banner, cfg.limitIgnore) && has(banner, cfg.limitPatterns) ? banner.slice(0, 500) : null,
+        limit: banner && !has(banner, cfg.limitIgnore) && isLimit(banner) ? banner.slice(0, 500) : null,
         composer: !!composerEl(),
         chatMode: chat ? chat.getAttribute('aria-pressed') === 'true' : null,
         toolSelected: !!$(cfg.toolPill),
@@ -210,7 +214,7 @@ export async function pageCommand(cfg, action, args) {
       const text = assistantText(last);
       const banner = bannerText();
       const limitSource = [text, banner].filter(t => t && !has(t, cfg.limitIgnore)).join('\n');
-      if (has(limitSource, cfg.limitPatterns)) return {state: 'limit', message: limitSource.slice(0, 500), url};
+      if (isLimit(limitSource)) return {state: 'limit', message: limitSource.slice(0, 500), url};
       if (!text) return {state: 'generating', url, turnCount: all.length};
       // reply 給工具寫進輸出資料夾的 _失敗清單.md（例如 R18 被擋的原文）
       if (has(text, cfg.refusePatterns)) return {state: 'refused', url, reply: text};

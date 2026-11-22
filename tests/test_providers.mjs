@@ -56,6 +56,11 @@ test('GPT status preserves the full latest assistant reply and prioritizes image
     images = [];
     text += ' 圖片生成速率限制';
     assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
+    // 實際出現過、固定句型對不到的額度訊息：靠「上限＋小時／重置」組合辨識
+    text = '你已達 Plus 方案的圖像生成要求上限。上限將於 19 小時 後重置，屆時即可建立更多圖像。\n\n目前無法使用圖像生成工具，因此這次未能依照四張參考照片建立影像';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
+    text = '一般說明，沒有額度問題。';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'text');
   } finally {
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
     if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;

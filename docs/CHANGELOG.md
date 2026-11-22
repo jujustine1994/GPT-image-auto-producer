@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-11-22 — GPT 額度上限訊息改用關鍵字組合辨識
+
+- 問題：「你已達 Plus 方案的圖像生成要求上限。上限將於 19 小時 後重置…」對不到任何固定句型（`圖像生成上限`、`已達上限` 都不符），被當一般文字 → 補送 → no_image，只能靠「連續失敗 3 次」斷路器擋下（冷卻 10 分鐘後重送，再失敗才停）。
+- 修正：`extension/providers/chatgpt.js` 新增 `limitCombos`：同時含「上限」＋「重置／小時／分鐘」（或 limit＋reset）就判 `limit`；`status` 與 `probe` 都走 `isLimit()`。Runner 既有的 `_limit` 會用 `limits.py` 解析「19 小時後」並等到重置才繼續，不再重送。
+- 驗證：JS 測試新增該訊息→`limit`、一般文字→`text`；`parse_reset_time` 對該訊息回傳現在＋19 小時；Python 287 全過。未用真實額度用完的頁面實測。
+
 ## 2026-11-21 — 修正 GPT 縮小視窗出圖卻一直 generating、拒絕不補送
 
 - 根因：ChatGPT 頁面同時有兩個輸入框——隱藏殘留的首頁（`data-composer-placement="home"`，尺寸 0×0、送出鈕永遠停在「停止」）與目前對話的（`thread`，可見、正常）。擴充功能用 `querySelector` 永遠抓第一個（home），所以：`generating()` 看到殘留的「停止」永遠為真，圖或文字已出現卻不進 `fetchImage`／不回報 `refused`；補送時文字插進隱藏的 home 輸入框，對話用的輸入框收不到，`send` 找不到送出鈕而報 `send_disabled`（拒絕後補送失效）。與視窗是否縮小、頁面是否 hidden 無關，正常分頁一樣有兩個輸入框。
