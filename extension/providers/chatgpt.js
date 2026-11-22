@@ -34,8 +34,12 @@ export const CONFIG = {
   // 產圖額度上限（刻意不含「工作使用量」：Work 額度用完時對話模式仍可產圖）
   limitPatterns: ['圖片生成速率限制', '生成速率限制', '速率限制', '圖片生成上限','圖像生成上限', '產生圖片的上限', '生成圖片的上限', '已達到上限', '已達上限', '達到使用上限',
     'image generation limit', 'image limit', "You've hit the", 'reached your limit', 'rate limit', 'usage cap', 'hit the limit'],
-  // 組合判斷：同時含「上限」與「重置／小時／分鐘」（例：「已達 Plus 方案的圖像生成要求上限…19 小時後重置」），不依賴固定句型
-  limitCombos: [['上限', '重置'], ['上限', '小時'], ['上限', '分鐘'], ['limit', 'reset']],
+  // 關鍵字判斷（不依賴固定句型）：「額度字」與「時間字」各至少出現一個就算額度用完。
+  // 例：「已達 Plus 方案的圖像生成要求上限…19 小時後重置」。上方 limitPatterns 只是額外保險。
+  limitKeywords: {
+    subject: ['上限', '額度', '配額', '速率限制', '用量', 'limit', 'quota', 'cap'],
+    when: ['重置', '小時', '分鐘', '稍後', '之後再', 'reset', 'hour', 'minute', 'try again', 'later'],
+  },
   limitIgnore: ['工作使用量', 'Work usage', '使用 Work', 'continue using Work'],
   minImageSize: 200,
 };
@@ -47,7 +51,7 @@ export async function pageCommand(cfg, action, args) {
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const has = (text, list) => list.some(p => text.toLowerCase().includes(p.toLowerCase()));
   const isLimit = text => has(text, cfg.limitPatterns)
-    || (cfg.limitCombos || []).some(words => words.every(w => has(text, [w])));
+    || (has(text, cfg.limitKeywords.subject) && has(text, cfg.limitKeywords.when));
   // 頁面可能同時有兩個輸入框：隱藏殘留的首頁（home）與目前對話（thread）。
   // 首頁那個會一直顯示「停止」，必須取「看得見」的那個；全都看不見（尺寸 0）時退回最後一個。
   const composerEl = () => {

@@ -59,6 +59,11 @@ test('GPT status preserves the full latest assistant reply and prioritizes image
     // 實際出現過、固定句型對不到的額度訊息：靠「上限＋小時／重置」組合辨識
     text = '你已達 Plus 方案的圖像生成要求上限。上限將於 19 小時 後重置，屆時即可建立更多圖像。\n\n目前無法使用圖像生成工具，因此這次未能依照四張參考照片建立影像';
     assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
+    // 句型改了也要認得（只剩關鍵字）
+    text = '本日圖像額度已用完，約 3 小時後可再使用。';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
+    text = 'Image quota used up. It resets in 45 minutes.';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
     text = '一般說明，沒有額度問題。';
     assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'text');
   } finally {

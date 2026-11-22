@@ -3,7 +3,7 @@
 ## 2026-11-22 — GPT 額度上限訊息改用關鍵字組合辨識
 
 - 問題：「你已達 Plus 方案的圖像生成要求上限。上限將於 19 小時 後重置…」對不到任何固定句型（`圖像生成上限`、`已達上限` 都不符），被當一般文字 → 補送 → no_image，只能靠「連續失敗 3 次」斷路器擋下（冷卻 10 分鐘後重送，再失敗才停）。
-- 修正：`extension/providers/chatgpt.js` 新增 `limitCombos`：同時含「上限」＋「重置／小時／分鐘」（或 limit＋reset）就判 `limit`；`status` 與 `probe` 都走 `isLimit()`。Runner 既有的 `_limit` 會用 `limits.py` 解析「19 小時後」並等到重置才繼續，不再重送。
+- 修正：`extension/providers/chatgpt.js` 新增 `limitKeywords`（不依賴固定句型）：「額度字（上限、額度、配額、limit、quota…）」與「時間字（重置、小時、分鐘、reset、hour、minute、稍後…）」各出現至少一個就判 `limit`，原固定句型只當額外保險；`status` 與 `probe` 都走 `isLimit()`。Runner 既有的 `_limit` 會用 `limits.py` 解析「19 小時後」並等到重置才繼續，不再重送。
 - 驗證：JS 測試新增該訊息→`limit`、一般文字→`text`；`parse_reset_time` 對該訊息回傳現在＋19 小時；Python 287 全過。未用真實額度用完的頁面實測。
 
 ## 2026-11-21 — 修正 GPT 縮小視窗出圖卻一直 generating、拒絕不補送
