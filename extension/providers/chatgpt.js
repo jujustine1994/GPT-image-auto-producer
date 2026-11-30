@@ -51,7 +51,8 @@ export async function pageCommand(cfg, action, args) {
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const has = (text, list) => list.some(p => text.toLowerCase().includes(p.toLowerCase()));
   const isLimit = text => has(text, cfg.limitPatterns)
-    || (has(text, cfg.limitKeywords.subject) && has(text, cfg.limitKeywords.when));
+    || (has(text, cfg.limitKeywords.subject) && has(text, cfg.limitKeywords.when))
+    || has(text, args.limitKeywords || []);
   // 頁面可能同時有兩個輸入框：隱藏殘留的首頁（home）與目前對話（thread）。
   // 首頁那個會一直顯示「停止」，必須取「看得見」的那個；全都看不見（尺寸 0）時退回最後一個。
   const composerEl = () => {

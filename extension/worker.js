@@ -55,11 +55,11 @@ async function page(provider, tabId, action, args = {}) {
 }
 
 // 在 worker 端輪詢頁面狀態（頁面內不做長等待，避免背景分頁被節流）
-async function waitFor(provider, tabId, predicate, ms, step = 400) {
+async function waitFor(provider, tabId, predicate, ms, step = 400, probeArgs = {}) {
   const until = Date.now() + ms;
   let last;
   while (Date.now() < until) {
-    last = await page(provider, tabId, 'probe');
+    last = await page(provider, tabId, 'probe', probeArgs);
     if (last?.needsUser) fail('NEEDS_USER', last.needsUser);
     if (predicate(last)) return last;
     await sleep(step);
@@ -124,7 +124,8 @@ async function typeAndSend(provider, tabId, text, expiresAt) {
 async function submit(command) {
   const {tab, provider} = await verifyTab(command.tabId);
   const pg = (action, args) => page(provider, tab.id, action, args);
-  const wait = (predicate, ms, step) => waitFor(provider, tab.id, predicate, ms, step);
+  const wait = (predicate, ms, step) => waitFor(provider, tab.id, predicate, ms, step,
+    {limitKeywords: command.limitKeywords});
   await chrome.tabs.update(tab.id, {url: startUrl(provider)});
   // 先等導航真的開始：否則會讀到舊頁面的 complete，在即將被換掉的頁面上傳圖片
   for (let i = 0; i < 25; i++) {
@@ -189,7 +190,8 @@ export async function dispatch(command) {
     case 'followUp': return followUp(command);
     case 'status': {
       const {provider} = await verifyTab(command.tabId);
-      const result = await page(provider, command.tabId, 'status', {afterTurn: command.afterTurn});
+      const result = await page(provider, command.tabId, 'status', {afterTurn: command.afterTurn,
+        limitKeywords: command.limitKeywords});
       if (!result || typeof result !== 'object') fail('PAGE_ERROR', 'no status from page');
       return result;
     }

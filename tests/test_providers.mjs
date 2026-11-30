@@ -66,6 +66,10 @@ test('GPT status preserves the full latest assistant reply and prioritizes image
     assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
     text = '一般說明，沒有額度問題。';
     assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'text');
+    text = '你的方案目前可用額度不足，無法建立圖像，但 清晨7:00 後 就會有更多額度可用。';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0, limitKeywords: ['額度不足']})).state, 'limit');
+    text = '無法生成，額度不足';
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0, limitKeywords: ['額度不足']})).state, 'limit');
   } finally {
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
     if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;

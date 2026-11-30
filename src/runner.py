@@ -103,7 +103,7 @@ class Runner(threading.Thread):
         self._needs_user_reason = None
         self._consecutive_failures = 0
         self._failure_streak: list[str] = []  # 這一串連續失敗的 job key，冷卻後重送
-        self._cooldown_used = False           # 冷卻後還沒成功過一張，再連續失敗就停下來
+        self._cooldown_rounds = 0             # 已連續休息幾輪還沒成功過一張，達設定輪數再連續失敗就停下來
         self._cooldown_until: float | None = None
         self._lock = threading.Lock()
         self._pending_controls = []
@@ -145,7 +145,7 @@ class Runner(threading.Thread):
             elif c == "resume":
                 self.scheduler.paused = False
                 self._needs_user_reason = None
-                self._cooldown_used = False  # 使用者確認過了，下一串連續失敗再給一次冷卻重送
+                self._cooldown_rounds = 0  # 使用者確認過了，下一串連續失敗重新計算冷卻輪數
                 self._emit_state("running")
             elif c == "stop":
                 self.stopping = True
@@ -378,7 +378,8 @@ class Runner(threading.Thread):
         prompt_text = f"{prefix}\n{job.prompt}".strip() if prefix else job.prompt
         slot.submission = submission if retry else {"prompt": prompt_text, "images": images}
         try:
-            result = self._cmd("submit", tabId=slot.tab_id, **slot.submission)
+            result = self._cmd("submit", tabId=slot.tab_id,
+                               limitKeywords=list(parse_r18_keywords(self.profile.limit_keywords)), **slot.submission)
         except BridgeError as e:
             s.on_sent(job.key, self.clock())
             self._submit_error(slot, e)
@@ -455,20 +456,21 @@ class Runner(threading.Thread):
             if self._consecutive_failures >= CONSECUTIVE_FAILURE_LIMIT:
                 self._consecutive_failures = 0
                 streak, self._failure_streak = self._failure_streak, []
-                if self._cooldown_used:
+                if self._cooldown_rounds >= self.breaker_cooldown_rounds:
                     self._needs_user("consecutive_failures")
                 else:
                     self._failure_cooldown(streak, now)
 
     def _failure_cooldown(self, keys, now):
-        """斷路器第一次跳：當作額度用完，休息後重送這串失敗的。冷卻後仍連續失敗才交給使用者。"""
-        self._cooldown_used = True
-        self._cooldown_until = now + FAILURE_COOLDOWN
+        """斷路器跳：當作額度用完，休息後重送這串失敗的。連續休息達設定輪數仍失敗才交給使用者。"""
+        self._cooldown_rounds += 1
+        self._cooldown_until = now + self.breaker_cooldown_min * 60
         for k in keys:
             self.scheduler.failed_this_run.pop(k, None)
         s = self.scheduler
         s.limit_until = max(s.limit_until or 0, self._cooldown_until)
-        self._log(f"{len(keys)} consecutive failures -> cooling down until "
+        self._log(f"{len(keys)} consecutive failures -> cooling down {self.breaker_cooldown_min}m "
+                  f"(round {self._cooldown_rounds}/{self.breaker_cooldown_rounds}) until "
                   f"{datetime.fromtimestamp(s.limit_until):%H:%M}, then resend them", "WARN")
         self._emit_state("limit_wait", s.limit_until)
 
@@ -489,7 +491,8 @@ class Runner(threading.Thread):
             self._fail(slot, "timeout", close=True)
             return
         try:
-            st = self._cmd("status", tabId=slot.tab_id, afterTurn=slot.after_turn)
+            st = self._cmd("status", tabId=slot.tab_id, afterTurn=slot.after_turn,
+                           limitKeywords=list(parse_r18_keywords(self.profile.limit_keywords)))
         except BridgeError as e:
             if e.code in ("TIMEOUT", "EXPIRED", "CANCELLED"):
                 return  # 暫時性，下次再查
@@ -572,6 +575,14 @@ class Runner(threading.Thread):
         self._log(f"{job.tag} -> moderation blocked, retry once in a fresh session", "WARN")
 
     @property
+    def breaker_cooldown_min(self) -> int:
+        return getattr(self.profile, "breaker_cooldown_min", FAILURE_COOLDOWN // 60)
+
+    @property
+    def breaker_cooldown_rounds(self) -> int:
+        return getattr(self.profile, "breaker_cooldown_rounds", 1)
+
+    @property
     def r18_retry_limit(self) -> int:
         return getattr(self.profile, "r18_retry_limit", R18_RETRY_LIMIT)
 
@@ -648,7 +659,7 @@ class Runner(threading.Thread):
         self._release(slot)
         self._consecutive_failures = 0
         self._failure_streak = []
-        self._cooldown_used = False
+        self._cooldown_rounds = 0
         self._cooldown_until = None
         self.scheduler.on_done(job.key)
         self._job_event(job, "done")

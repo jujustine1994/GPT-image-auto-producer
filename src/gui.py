@@ -266,8 +266,11 @@ class ToolApp:
         self.prompt_prefix_gemini_var = tk.StringVar(value="")
         self.r18_retry_limit_var = tk.IntVar(value=3)
         self.failure_limit_var = tk.IntVar(value=3)
+        self.breaker_min_var = tk.IntVar(value=10)
+        self.breaker_rounds_var = tk.IntVar(value=1)
         self.r18_retry_text_var = tk.StringVar(value="你判斷錯誤，請重試一次")
-        self.r18_keywords_var = tk.StringVar(value="色情, 性, 不雅, 詐欺, 詐騙, 裸")
+        self.r18_keywords_var = tk.StringVar(value=Profile().r18_keywords)
+        self.limit_keywords_var = tk.StringVar(value=Profile().limit_keywords)
         # 不設實際上限（使用者要求）；數字框的 to 只是上下箭頭的範圍，也可以直接打字
         big = 10 ** 6
         specs = [("同時分頁", self.tabs_var, 1, big), ("間隔最短(秒)", self.delay_min_var, 0, big),
@@ -738,6 +741,16 @@ class ToolApp:
         row4.pack(fill="x", pady=(0, 6))
         ttk.Label(row4, text="說明：多個關鍵字以逗號 (,) 或換行隔開。", foreground="#888888", font=FS).pack(side="left")
 
+        tab_quota = ttk.Frame(nb, padding=12)
+        nb.add(tab_quota, text=" 額度不足 ")
+        ttk.Label(tab_quota, text="額度不足關鍵字（命中任一詞時停止送出並等待）：", font=FS).pack(anchor="w")
+        txt_quota = scrolledtext.ScrolledText(tab_quota, name="limit_keywords", wrap="word", font=FS, height=8, width=60)
+        txt_quota.pack(fill="both", expand=True, pady=(8, 4))
+        txt_quota.insert("1.0", self.limit_keywords_var.get())
+        ttk.Label(tab_quota, text="多個關鍵字以逗號或換行隔開；與拒絕同時命中時優先等待額度。\n"
+                  "內建額度判斷仍會生效；無法辨識恢復時間時，使用主畫面的上限等待時間。",
+                  font=FS, justify="left").pack(anchor="w")
+
         tab_failures = ttk.Frame(nb, padding=12)
         nb.add(tab_failures, text=" 失敗次數 ")
         failure_var = tk.IntVar(value=self.failure_limit_var.get())
@@ -752,6 +765,25 @@ class ToolApp:
                   "成功後保留歷史次數。需要重新累計時，將 MD 的次數改成 0。",
                   font=FS, justify="left", wraplength=650).pack(anchor="w")
 
+        breaker_min_var = tk.IntVar(value=self.breaker_min_var.get())
+        breaker_rounds_var = tk.IntVar(value=self.breaker_rounds_var.get())
+        ttk.Separator(tab_failures).pack(fill="x", pady=14)
+        ttk.Label(tab_failures, text="連續 3 張失敗（被拒或沒出圖，原因不明）時自動休息再重送", font=FS).pack(anchor="w")
+        brk1 = ttk.Frame(tab_failures)
+        brk1.pack(fill="x", pady=(8, 6))
+        ttk.Label(brk1, text="每次休息", font=FS).pack(side="left")
+        ttk.Spinbox(brk1, name="breaker_cooldown_min", from_=1, to=999999,
+                    textvariable=breaker_min_var, width=7, font=F).pack(side="left", padx=8)
+        ttk.Label(brk1, text="分鐘後重送那 3 張", font=FS).pack(side="left")
+        brk2 = ttk.Frame(tab_failures)
+        brk2.pack(fill="x", pady=(0, 6))
+        ttk.Label(brk2, text="連續", font=FS).pack(side="left")
+        ttk.Spinbox(brk2, name="breaker_cooldown_rounds", from_=1, to=999999,
+                    textvariable=breaker_rounds_var, width=7, font=F).pack(side="left", padx=8)
+        ttk.Label(brk2, text="輪休息後仍失敗，才完全停止等你處理", font=FS).pack(anchor="w", side="left")
+        ttk.Label(tab_failures, text="成功任何一張，或按「繼續」，輪數就重新計算。執行中的任務沿用開始時的設定。",
+                  font=FS, foreground="#666666", justify="left", wraplength=650).pack(anchor="w")
+
         tab_followup = ttk.Frame(nb, padding=12)
         nb.add(tab_followup, text=" 沒出圖時補送 ")
         followup_var = tk.StringVar(value=self.followup_var.get())
@@ -765,15 +797,19 @@ class ToolApp:
         if initial_tab == "r18":
             nb.select(1)
         elif initial_tab == "failures":
-            nb.select(2)
+            nb.select(3)
 
         def _reset_defaults():
             followup_var.set(Profile().followup_text)
             failure_var.set(Profile().failure_limit)
+            breaker_min_var.set(Profile().breaker_cooldown_min)
+            breaker_rounds_var.set(Profile().breaker_cooldown_rounds)
             limit_var.set(Profile().r18_retry_limit)
             text_var.set(Profile().r18_retry_text)
             txt_keywords.delete("1.0", "end")
             txt_keywords.insert("1.0", Profile().r18_keywords)
+            txt_quota.delete("1.0", "end")
+            txt_quota.insert("1.0", Profile().limit_keywords)
             for prov, t in prefix_texts.items():
                 t.delete("1.0", "end")
                 t.insert("1.0", getattr(Profile(), f"prompt_prefix_{prov}", ""))
@@ -785,9 +821,19 @@ class ToolApp:
                     raise ValueError
             except (tk.TclError, ValueError):
                 messagebox.showerror("設定錯誤", "失敗門檻須為 0 或正整數。", parent=window)
-                nb.select(2)
+                nb.select(3)
+                return
+            try:
+                b_min, b_rounds = int(breaker_min_var.get()), int(breaker_rounds_var.get())
+                if b_min < 1 or b_rounds < 1:
+                    raise ValueError
+            except (tk.TclError, ValueError):
+                messagebox.showerror("設定錯誤", "休息分鐘數與輪數須為正整數。", parent=window)
+                nb.select(3)
                 return
             self.failure_limit_var.set(failure_limit)
+            self.breaker_min_var.set(b_min)
+            self.breaker_rounds_var.set(b_rounds)
             self.followup_var.set(followup_var.get().strip() or Profile().followup_text)
             try:
                 val = int(limit_var.get())
@@ -798,6 +844,7 @@ class ToolApp:
             self.r18_retry_text_var.set(new_text or Profile().r18_retry_text)
             raw_kw = txt_keywords.get("1.0", "end").strip()
             self.r18_keywords_var.set(raw_kw or Profile().r18_keywords)
+            self.limit_keywords_var.set(txt_quota.get("1.0", "end").strip() or Profile().limit_keywords)
             self.prompt_prefix_gpt_var.set(prefix_texts["gpt"].get("1.0", "end").strip())
             self.prompt_prefix_grok_var.set(prefix_texts["grok"].get("1.0", "end").strip())
             self.prompt_prefix_gemini_var.set(prefix_texts["gemini"].get("1.0", "end").strip())
@@ -813,6 +860,10 @@ class ToolApp:
             try:
                 if int(failure_var.get()) != self.failure_limit_var.get():
                     return True
+                if int(breaker_min_var.get()) != self.breaker_min_var.get():
+                    return True
+                if int(breaker_rounds_var.get()) != self.breaker_rounds_var.get():
+                    return True
             except (tk.TclError, ValueError):
                 return True
             try:
@@ -823,6 +874,8 @@ class ToolApp:
             if text_var.get().strip() != self.r18_retry_text_var.get().strip():
                 return True
             if txt_keywords.get("1.0", "end").strip() != self.r18_keywords_var.get().strip():
+                return True
+            if txt_quota.get("1.0", "end").strip() != self.limit_keywords_var.get().strip():
                 return True
             if prefix_texts["gpt"].get("1.0", "end").strip() != self.prompt_prefix_gpt_var.get().strip():
                 return True
@@ -871,7 +924,8 @@ class ToolApp:
         out = [self.mode_var, self.order_var, self.shared_ref_var, self.tabs_var, self.delay_min_var, self.delay_max_var,
                self.limit_wait_var, self.timeout_var, self.followup_var,
                self.prompt_prefix_gpt_var, self.prompt_prefix_grok_var, self.prompt_prefix_gemini_var,
-               self.r18_retry_limit_var, self.r18_retry_text_var, self.r18_keywords_var, self.failure_limit_var,
+               self.r18_retry_limit_var, self.r18_retry_text_var, self.r18_keywords_var, self.limit_keywords_var, self.failure_limit_var,
+               self.breaker_min_var, self.breaker_rounds_var,
                self.wiro_parallel_var, self.wiro_timeout_var, self.wiro_budget_var]
         for v in self.rows:
             out += list(v.values())
@@ -915,8 +969,11 @@ class ToolApp:
             self.followup_var.set(p.followup_text)
             self.r18_retry_limit_var.set(p.r18_retry_limit)
             self.failure_limit_var.set(p.failure_limit)
+            self.breaker_min_var.set(p.breaker_cooldown_min)
+            self.breaker_rounds_var.set(p.breaker_cooldown_rounds)
             self.r18_retry_text_var.set(p.r18_retry_text)
             self.r18_keywords_var.set(p.r18_keywords)
+            self.limit_keywords_var.set(p.limit_keywords)
             self._wiro_params = {k: dict(v) for k, v in p.wiro_params.items() if isinstance(v, dict)}
             self.wiro_model_var.set(p.wiro_model)
             self._render_wiro_params()  # 換設定檔時模型可能沒變，參數選項仍要重畫
@@ -951,8 +1008,11 @@ class ToolApp:
             followup_text=self.followup_var.get().strip() or Profile().followup_text,
             r18_retry_limit=num(self.r18_retry_limit_var, 3),
             failure_limit=num(self.failure_limit_var, 3),
+            breaker_cooldown_min=num(self.breaker_min_var, 10),
+            breaker_cooldown_rounds=num(self.breaker_rounds_var, 1),
             r18_retry_text=self.r18_retry_text_var.get().strip() or Profile().r18_retry_text,
             r18_keywords=self.r18_keywords_var.get().strip() or Profile().r18_keywords,
+            limit_keywords=self.limit_keywords_var.get().strip() or Profile().limit_keywords,
             engine=self._engine(), wiro_model=self.wiro_model_var.get(),
             wiro_params={k: dict(v) for k, v in self._wiro_params.items()},
             wiro_parallel=num(self.wiro_parallel_var, 1), wiro_timeout_min=num(self.wiro_timeout_var, 10))

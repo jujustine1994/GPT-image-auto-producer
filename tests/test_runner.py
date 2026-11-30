@@ -589,10 +589,13 @@ def test_refused_fails_without_followup(env):
 def test_limit_waits_then_retries_same_job(env):
     script = {"cg a": [{"state": "limit", "message": "Try again in 1 hour"}] * 2 + [{"state": "image"}]}  # 真的額度會連續讀到
     r, bridge, events, md, out, clock = make(env, section("cg a"), script)
+    r.profile.limit_keywords = "額度不足, 特殊上限"
     submit_times = []
     bridge.on_call = lambda op, kw: submit_times.append(clock.t) if op == "submit" else None
     r.run()
     assert len(submit_times) == 2
+    assert all(call["limitKeywords"] == ["額度不足", "特殊上限"] for call in bridge.ops("submit"))
+    assert all(call["limitKeywords"] == ["額度不足", "特殊上限"] for call in bridge.ops("status"))
     assert submit_times[1] - submit_times[0] >= 3600 + 120
     assert (out / "cg a.png").exists()
     assert "limit_wait" in states(drain(events))
@@ -797,6 +800,30 @@ def test_consecutive_failures_pause(env):
     assert ("state", "needs_user", "consecutive_failures") in evts
     assert len(bridge.ops("submit")) == 6
     assert [bridge.tag_of(kw["prompt"]) for kw in bridge.ops("submit")] == list("abcabc")
+
+
+def test_cooldown_rounds_and_minutes_configurable(env):
+    # 設定休息 7 分鐘、連續 3 輪：a b c 共失敗 3 輪（9 次）後才停
+    body = "".join(section(t) for t in "abcde")
+    script = {t: [{"state": "refused"}] for t in "abcde"}
+    r, bridge, events, md, out, clock = make(env, body, script, tabs=1, delay=5)
+    r.profile.breaker_cooldown_min = 7
+    r.profile.breaker_cooldown_rounds = 3
+    r.profile.failure_limit = 0  # 預設累計失敗 3 次就跳過，會讓第 4 批沒得重送
+    submits = []
+    bridge.on_call = lambda op, kw: submits.append((bridge.tag_of(kw["prompt"]), clock.t)) if op == "submit" else None
+    original_tick = r._tick
+
+    def tick():
+        original_tick()
+        if r.scheduler.paused:
+            r.stop()
+    r._tick = tick
+    r.run()
+    evts = drain(events)
+    assert ("state", "needs_user", "consecutive_failures") in evts
+    assert [t for t, _ in submits] == list("abc" * 4)
+    assert 7 * 60 <= submits[3][1] - submits[2][1] < 10 * 60
 
 
 def test_consecutive_failures_cool_down_then_resend(env):

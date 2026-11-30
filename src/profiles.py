@@ -39,8 +39,11 @@ class Profile:
     wiro_budget: float = 0.0         # 本輪花費上限（USD），0＝不限
     r18_retry_limit: int = 3
     failure_limit: int = 3           # MD 累計失敗達 N 次跳過，0＝不限
+    breaker_cooldown_min: int = 10   # 連續 3 張失敗後休息幾分鐘再重送
+    breaker_cooldown_rounds: int = 1 # 連續幾輪（每輪 3 張）休息後仍失敗才停下來
     r18_retry_text: str = "你判斷錯誤，請重試一次"
-    r18_keywords: str = "色情, 性, 不雅, 詐欺, 詐騙, 裸"
+    r18_keywords: str = "色情, 性, 不雅, 詐欺, 詐騙, 裸, 不足, 額度"
+    limit_keywords: str = "額度不足, quota exhausted"
 
 
 def parse_r18_keywords(text: str) -> tuple[str, ...]:
@@ -87,8 +90,11 @@ def normalize(p: Profile) -> Profile:
     p.job_timeout_min = max(1, int(p.job_timeout_min))
     p.r18_retry_limit = max(0, int(p.r18_retry_limit))
     p.failure_limit = max(0, int(p.failure_limit))
+    p.breaker_cooldown_min = max(1, int(p.breaker_cooldown_min))
+    p.breaker_cooldown_rounds = max(1, int(p.breaker_cooldown_rounds))
     p.r18_retry_text = str(p.r18_retry_text or "").strip() or Profile().r18_retry_text
     p.r18_keywords = str(p.r18_keywords or "").strip() or Profile().r18_keywords
+    p.limit_keywords = str(p.limit_keywords or "").strip() or Profile().limit_keywords
     return p
 
 
@@ -110,6 +116,10 @@ def load_profile(directory, name: str) -> Profile:
         data = json.loads(_path(directory, name).read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError
+        if "limit_keywords" not in data and data.get("r18_keywords"):
+            words = list(parse_r18_keywords(data["r18_keywords"]))
+            words.extend(word for word in ("不足", "額度") if word not in words)
+            data["r18_keywords"] = ", ".join(words)
         known = {f.name for f in fields(Profile)} - {"rows"}
         p = Profile(**{k: v for k, v in data.items() if k in known})
         rows = []

@@ -323,6 +323,25 @@ def test_r18_settings_dialog_opens(app):
     dlg.destroy()
 
 
+def test_quota_keywords_settings_save(app):
+    from tkinter import ttk
+    from profiles import load_profile
+    app._show_settings_dialog()
+    dlg = app._settings_window
+
+    def descendants(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from descendants(child)
+
+    widgets = list(descendants(dlg))
+    editor = next(w for w in widgets if w.winfo_name() == "limit_keywords")
+    editor.delete("1.0", "end")
+    editor.insert("1.0", "額度不足, 重新開放")
+    next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "儲存設定").invoke()
+    assert load_profile(gui.PROFILES_DIR, app.profile_name).limit_keywords == "額度不足, 重新開放"
+
+
 def test_failure_settings_save_and_scan(app):
     from tkinter import ttk
     from profiles import load_profile

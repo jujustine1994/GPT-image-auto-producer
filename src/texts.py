@@ -56,7 +56,7 @@ NEEDS_USER_TEXT = {
     "writeback_failed": "圖片存檔或寫回 MD 失敗（檔案可能被其他程式鎖住）",
     "extension_unreachable": "連不到 Chrome 擴充功能：請確認 Chrome 開著、擴充功能已載入",
     "open_tab_failed": "擴充功能無法開啟 ChatGPT 視窗",
-    "consecutive_failures": "休息 10 分鐘重送後，仍連續 3 張被拒或沒出圖，先停下來確認（可能是額度用完但工具沒認出來）",
+    "consecutive_failures": "自動休息重送達設定輪數後，仍連續 3 張被拒或沒出圖，先停下來確認（可能是額度用完但工具沒認出來）",
     "wiro_auth": "Wiro API key 無效或沒有權限，請確認上方 API key 後按「繼續」",
     "wiro_balance": "Wiro 帳戶餘額不足，加值後按「繼續」",
     "wiro_budget": "已達本輪 Wiro 花費上限；要繼續就調高上限（或設 0 不限）再按「繼續」",

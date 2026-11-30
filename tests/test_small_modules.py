@@ -117,6 +117,16 @@ def test_profile_r18_settings_roundtrip(tmp_path):
     assert loaded.r18_keywords == "血腥, 暴力"
 
 
+def test_quota_keywords_roundtrip_and_legacy_migration(tmp_path):
+    p = Profile(limit_keywords="額度不足, quota exhausted", r18_keywords="暴力, 不足, 額度")
+    save_profile(tmp_path, "custom_quota", p)
+    assert load_profile(tmp_path, "custom_quota").limit_keywords == p.limit_keywords
+    (tmp_path / "old.json").write_text(json.dumps({"r18_keywords": "政策, 拒絕"}, ensure_ascii=False), encoding="utf-8")
+    old = load_profile(tmp_path, "old")
+    assert all(word in old.r18_keywords for word in ("政策", "拒絕", "不足", "額度"))
+    assert "額度不足" in old.limit_keywords
+
+
 def test_corrupt_profile_returns_default_and_keeps_file(tmp_path):
     f = tmp_path / "x.json"
     f.write_text("{broken", encoding="utf-8")
