@@ -202,7 +202,7 @@ class FakeClient:
 
 
 def section(tag, base="無"):
-    return f"### {tag}\n- 出場人物：無\n- 底圖：{base}\n- 已處理：\n\n```prompt\nprompt for {tag}\n```\n\n"
+    return f"### {tag}\n- 參考圖片：無\n- 底圖：{base}\n- 已處理：\n\n```prompt\nprompt for {tag}\n```\n\n"
 
 
 def make(tmp_path, body, client, **prof):

@@ -32,7 +32,7 @@ def app(tmp_path, monkeypatch, tk_root):
     out = tmp_path / "out"
     out.mkdir()
     md = tmp_path / "test.md"
-    md.write_text("### test\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\nA tree\n```\n", encoding="utf-8")
+    md.write_text("### test\n- 參考圖片：無\n- 底圖：無\n- 已處理：\n\n```prompt\nA tree\n```\n", encoding="utf-8")
     tool.rows[0]["md_path"].set(str(md))
     tool.rows[0]["out_dir"].set(str(out))
     yield tool
@@ -176,7 +176,7 @@ def test_declining_close_keeps_reservation(app, monkeypatch):
 
 def three_sections(app):
     md = Path(app.rows[0]["md_path"].get())
-    md.write_text("".join(f"### {t}\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\np {t}\n```\n\n" for t in "abc"),
+    md.write_text("".join(f"### {t}\n- 參考圖片：無\n- 底圖：無\n- 已處理：\n\n```prompt\np {t}\n```\n\n" for t in "abc"),
                   encoding="utf-8")
     app._scan()
 

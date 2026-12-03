@@ -49,13 +49,13 @@ def test_invalid_failure_count_is_not_overwritten(tmp_path, value):
 
 SAMPLE = """# 生圖需求
 
-- 出場人物：header should be ignored
+- 參考圖片：header should be ignored
 
 ### cg ch04_03（一般）
 - 預期畫面：一句話描述
   - 子項：不算
 - 劇情位置：Ch4
-- 出場人物：lido base、tirana dressed、enemy dragon；備註
+- 參考圖片：lido base、tirana dressed、enemy dragon；備註
 - 底圖：無
 - 已處理：
 - 狀態：定稿
@@ -68,7 +68,7 @@ SAMPLE = """# 生圖需求
 ### cg ch04_04 ★ 精緻
 - 預期畫面：x
 - 劇情位置：x
-- 出場人物：無
+- 參考圖片：無
 - 底圖：cg ch04_03
 - 已處理：true
 
@@ -79,7 +79,7 @@ SAMPLE = """# 生圖需求
 ### cg ch04_05
 - 預期畫面：x
 - 劇情位置：x
-- 出場人物：待填
+- 參考圖片：待填
 - 底圖：無
 - 已處理：
 - 狀態：待審草案
@@ -102,7 +102,7 @@ def test_cast_codes_and_note():
 
 
 def test_cast_separators_comma_and_ideographic():
-    text = "### a\n- 出場人物：charA, charB，charC、charD; note\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n"
+    text = "### a\n- 參考圖片：charA, charB，charC、charD; note\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n"
     assert parse_spec(text)[0].cast == ["charA", "charB", "charC", "charD"]
 
 
@@ -131,12 +131,12 @@ def test_skip_reasons():
 
 
 def test_empty_prompt_reason():
-    text = "### a\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\n\n```\n"
+    text = "### a\n- 參考圖片：無\n- 底圖：無\n- 已處理：\n\n```prompt\n\n```\n"
     assert md_skip_reason(parse_spec(text)[0]) == "empty_prompt"
 
 
 def test_cast_tbd_reason():
-    text = "### a\n- 出場人物：待填\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n"
+    text = "### a\n- 參考圖片：待填\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n"
     assert md_skip_reason(parse_spec(text)[0]) == "cast_tbd"
 
 
@@ -146,13 +146,13 @@ def test_duplicate_tag_raises():
 
 
 def test_field_order_free():
-    text = "### a\n- 已處理：true\n- 出場人物：x y\n- 底圖：無\n"
+    text = "### a\n- 已處理：true\n- 參考圖片：x y\n- 底圖：無\n"
     s = parse_spec(text)[0]
     assert s.done and s.cast == ["x y"]
 
 
 def test_prompt_fence_hides_headings_and_fields():
-    text = ("### a\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\n"
+    text = ("### a\n- 參考圖片：無\n- 底圖：無\n- 已處理：\n\n```prompt\n"
             "### not a section\n- 狀態：待審\n- 已處理：true\n```\n")
     sections = parse_spec(text)
     assert len(sections) == 1
@@ -188,7 +188,7 @@ def test_writeback_preserves_crlf_and_bom(tmp_path):
 
 
 def test_writeback_mixed_line_endings(tmp_path):
-    text = "### a\r\n- 出場人物：無\n- 已處理：\r\n- 底圖：無\n"
+    text = "### a\r\n- 參考圖片：無\n- 已處理：\r\n- 底圖：無\n"
     p = _write(tmp_path, text.encode("utf-8"))
     mark_done(p, "a")
     assert p.read_bytes() == text.replace("- 已處理：\r\n", "- 已處理：true\r\n").encode("utf-8")

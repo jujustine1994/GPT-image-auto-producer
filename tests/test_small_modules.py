@@ -76,7 +76,7 @@ def test_quoted_md_path_is_scanned(tmp_path):
     from jobs import build_jobs
     from profiles import normalize
     md = tmp_path / "需求 A.md"
-    md.write_text("### a\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\np\n```\n", encoding="utf-8")
+    md.write_text("### a\n- 參考圖片：無\n- 底圖：無\n- 已處理：\n\n```prompt\np\n```\n", encoding="utf-8")
     p = Profile()
     p.rows[0] = QueueRow(md_path=f'"{md}"', out_dir=f'"{tmp_path}"')
     jobs, errors = build_jobs(normalize(p).rows, p.shared_ref_dir)

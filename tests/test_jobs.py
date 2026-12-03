@@ -4,7 +4,7 @@ from jobs import FAILED, READY, SKIPPED, QueueRow, build_jobs, find_ref, output_
 
 
 def section(tag, cast="無", base="無", done="", status="", prompt="畫一張圖"):
-    return (f"### {tag}\n- 出場人物：{cast}\n- 底圖：{base}\n- 已處理：{done}\n"
+    return (f"### {tag}\n- 參考圖片：{cast}\n- 底圖：{base}\n- 已處理：{done}\n"
             f"- 狀態：{status}\n\n```prompt\n{prompt}\n```\n\n")
 
 
@@ -73,6 +73,27 @@ def test_find_ref_extension_order(env):
     (ref / "x y.webp").write_bytes(b"x")
     assert find_ref(ref, "x y") == ref / "x y.webp"
     assert find_ref(ref, "nope") is None
+
+
+def test_same_stem_images_all_attached(env):
+    tmp, ref, out = env
+    for name in ("product.png", "product.JPG", "product.webp", "product.gif",
+                 "product.bmp", "product.tiff", "product.txt", "Product.png"):
+        (ref / name).write_bytes(b"x")
+    (ref / "product.jpeg").mkdir()
+    row = make_row(tmp, out, section("a", cast="product、product"))
+    jobs, errors = build_jobs([row], str(ref))
+    assert not errors and jobs[0].status == READY
+    assert [p.name for p in jobs[0].images] == [
+        "product.JPG", "product.bmp", "product.gif", "product.png",
+        "product.tiff", "product.webp"]
+
+
+def test_legacy_field_is_not_used(env):
+    tmp, ref, out = env
+    row = make_row(tmp, out, section("a", cast="missing").replace("參考圖片", "出場人物"))
+    jobs, errors = build_jobs([row], str(ref))
+    assert not errors and jobs[0].images == []
 
 
 def test_base_first_when_exists(env):
@@ -174,7 +195,7 @@ def test_job_key_normalized(env):
 
 def test_missing_done_field_fails_before_submit(env):
     tmp, ref, out = env
-    body = "### a\n- 出場人物：無\n- 底圖：無\n\n```prompt\nx\n```\n"
+    body = "### a\n- 參考圖片：無\n- 底圖：無\n\n```prompt\nx\n```\n"
     j = build_jobs([make_row(tmp, out, body)], str(ref))[0][0]
     assert j.status == FAILED and j.reason == "done_field_missing"
 
@@ -182,7 +203,7 @@ def test_missing_done_field_fails_before_submit(env):
 @pytest.mark.parametrize("tag", ["a/b", "x:y", "what?", "end."])
 def test_invalid_filename_tag_fails(env, tag):
     tmp, ref, out = env
-    body = (f"### {tag}\n- 出場人物：無\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n")
+    body = (f"### {tag}\n- 參考圖片：無\n- 底圖：無\n- 已處理：\n\n```prompt\nx\n```\n")
     jobs = build_jobs([make_row(tmp, out, body)], str(ref))[0]
     assert jobs[0].status == FAILED and jobs[0].reason == "bad_tag"
 

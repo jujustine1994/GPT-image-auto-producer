@@ -23,7 +23,7 @@ PNG = png_b64()
 
 
 def section(tag, base="無", cast="無"):
-    return (f"### {tag}\n- 出場人物：{cast}\n- 底圖：{base}\n- 已處理：\n\n"
+    return (f"### {tag}\n- 參考圖片：{cast}\n- 底圖：{base}\n- 已處理：\n\n"
             f"```prompt\nprompt for {tag}\n```\n\n")
 
 

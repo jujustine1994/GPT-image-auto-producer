@@ -19,6 +19,19 @@ JOB_REASONS = ("base_missing", "base_unknown", "missing_ref", "row_error", "bad_
 _BAD_TAG = re.compile(r'[\\/:*?"<>|]')
 ROW_ERRORS = ("md_missing", "md_unreadable", "duplicate_tag", "out_missing", "ref_missing")
 REF_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+IMAGE_EXTS = frozenset((*REF_EXTS, ".gif", ".bmp", ".tif", ".tiff"))
+
+
+def find_refs(ref_dir: Path, code: str) -> list[Path]:
+    """精確比對主檔名，收集同名圖片；副檔名不分大小寫。"""
+    try:
+        return sorted(
+            (p for p in Path(ref_dir).iterdir()
+             if p.is_file() and p.stem == code and p.suffix.lower() in IMAGE_EXTS),
+            key=lambda p: p.name,
+        )
+    except OSError:
+        return []
 
 
 @dataclass
@@ -117,12 +130,12 @@ def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str, failure_limit: int
                 continue
             job.images.append(base_file)
         for code in s.cast or []:
-            path = find_ref(ref, code)
-            if path is None:
+            paths = find_refs(ref, code)
+            if not paths:
                 job.status, job.reason = FAILED, f"missing_ref:{code}"
                 job.images = []
                 break
-            job.images.append(path)
+            job.images.extend(p for p in paths if p not in job.images)
     return jobs, None
 
 

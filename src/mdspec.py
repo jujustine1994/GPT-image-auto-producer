@@ -9,7 +9,7 @@ from pathlib import Path
 from fsutil import atomic_write_bytes
 
 # ---- 資料常數（會拿去跟檔案內容比對，不可翻譯） ----
-FIELD_CAST = "出場人物"
+FIELD_CAST = "參考圖片"
 FIELD_BASE = "底圖"
 FIELD_DONE = "已處理"
 FIELD_STATUS = "狀態"
