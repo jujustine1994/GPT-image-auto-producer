@@ -15,6 +15,21 @@
 
 **首次使用或交給 AI 協助準備需求，先讀 [使用說明書（給使用者與 AI）](docs/USER_GUIDE.md)。** ZIP 解壓後也可直接開啟 `docs/USER_GUIDE.md`，不需要作者的本機規則檔。
 
+### 解壓後先看哪裡
+
+| 檔案／資料夾 | 用途 |
+|---|---|
+| `GPT圖片產生器啟動器.vbs` | 雙擊開啟工具 |
+| `README.md` | 功能總覽與格式正本 |
+| `docs/USER_GUIDE.md` | 給使用者與 AI 的說明書 |
+| `test_run/` | 可複製使用的測試需求與參考圖片 |
+| `extension/` | Chrome「載入未封裝項目」選這裡 |
+| `src/`、`native/`、`launcher.ps1` | 程式執行所需，保留原位置 |
+| `tests/`、`docs/` 其餘文件、`AGENTS.md` | 開發測試與維護資料，一般使用不用調整 |
+| `install_native_host.ps1`、`uninstall_native_host.ps1` | 選用的擴充功能啟動整合與移除工具 |
+
+`runtime/`、`profiles/`、`logs/`、`cache/` 是使用後才產生的本機資料，不隨 Release 提供。更新時保留舊資料夾作備份，不要把含金鑰或配對資料的整個資料夾傳給別人。
+
 **第一次使用（只做一次）**
 
 1. 雙擊 `GPT圖片產生器啟動器.vbs`，第一次會自動開黑色視窗安裝環境，一路按 Enter，等工具視窗出現（這一步會產生擴充功能的配對檔）
