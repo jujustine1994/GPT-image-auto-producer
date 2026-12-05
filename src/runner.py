@@ -410,6 +410,8 @@ class Runner(threading.Thread):
             self._needs_user("tab_lost")
         elif e.code == "CANCELLED":
             self.scheduler.on_finished(job.key)
+        elif e.code == "UPLOAD_FAILED":
+            self._mark_failed(job, "error", f"submit -> {e.code}: {str(e)[:600]}")
         else:
             self._mark_failed(job, "error", f"submit -> {e.code}")
 

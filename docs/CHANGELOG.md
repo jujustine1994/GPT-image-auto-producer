@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2026-12-05 — 上傳失敗診斷紀錄
+
+- 後續：使用者重跑後恢復正常，判斷為個案，根因未確認；診斷保留以便再發生時查證。
+- 現象：10:37 起零星、11:53 起連續 `submit -> UPLOAD_FAILED`（之前同批 npc 圖 11:51 仍成功）。唯讀檢查現場 ChatGPT 首頁：單一 form、單一可見輸入框，form 內有 4 個 file input（`image/*` 單選、`image/*,video/*` 多選、`image/*` 多選、無 accept 多選）；現行選擇器命中第三個。未上傳測試檔，故無法判定是額度、選錯 input 或縮圖判斷失效。
+- 新增 `uploadDiag` 頁面指令；`upload` 回傳實際接受檔數。上傳逾時時，worker 把縮圖／圈數（上傳前）、圖片數、接受檔數、form／file input 結構與頁面提示文字（各截 120 字）併入錯誤訊息，runner 寫進 app.log。不含 prompt、base64、對話網址。
+- 未改判斷條件、逾時與冷卻政策。
+- 驗證：`tests/test_providers.mjs` 6 項、`tests/test_runner.py` 75 項通過；未實測真實上傳。
+
 ## 2026-12-04 — Release 隨附使用者與 AI 說明書
 
 - 新增 `docs/USER_GUIDE.md`：安裝、操作、MD 範本、更新、常見問題，以及 AI 準備需求時的解析與安全回寫契約；README 加入入口。

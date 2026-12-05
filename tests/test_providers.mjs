@@ -116,3 +116,36 @@ test('GPT reads the visible thread composer, not the stale hidden home composer'
     if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
   }
 });
+
+test('GPT uploadDiag reports structure and counts only, never prompt or image content', async () => {
+  const {CONFIG, pageCommand} = PROVIDERS.gpt;
+  const oldDocument = globalThis.document;
+  const oldLocation = globalThis.location;
+  const input = {accept: 'image/*', multiple: true, files: {length: 2}, closest: () => form, contains: () => true};
+  const form = {
+    querySelectorAll: s => s === 'img' ? [{}] : s === 'circle' ? [{}, {}] : [],
+    contains: el => el === input,
+  };
+  const editor = {closest: () => form, getClientRects: () => [{}]};
+  const toast = {innerText: '  已達檔案上傳上限  '};
+  globalThis.document = {
+    title: '',
+    querySelector: () => null,
+    querySelectorAll: s => s === CONFIG.composer ? [editor] : s === CONFIG.form ? [form]
+      : s === 'input[type="file"]' ? [input] : s.includes('role="alert"') ? [toast] : [],
+  };
+  globalThis.location = {pathname: '/c/secret-id', href: 'https://chatgpt.com/c/secret-id'};
+  try {
+    const diag = await pageCommand(CONFIG, 'uploadDiag', {});
+    assert.equal(diag.path, '/c');
+    assert.equal(diag.thumbs, 1);
+    assert.equal(diag.circles, 2);
+    assert.equal(diag.composerForm, 0);
+    assert.deepEqual(diag.fileInputs, [{accept: 'image/*', multiple: true, files: 2, inComposerForm: true}]);
+    assert.deepEqual(diag.notices, ['已達檔案上傳上限']);
+    assert.ok(!JSON.stringify(diag).includes('secret-id'));
+  } finally {
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+  }
+});

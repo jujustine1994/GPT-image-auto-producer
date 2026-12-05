@@ -170,7 +170,25 @@ export async function pageCommand(cfg, action, args) {
       }
       input.files = dt.files;
       input.dispatchEvent(new Event('change', {bubbles: true}));
-      return {ok: true};
+      return {ok: true, accepted: input.files.length, inForm: !!input.closest('form'), count: args.images.length};
+    }
+    case 'uploadDiag': {
+      // 上傳失敗時的診斷快照：只含結構與計數，不含 prompt、圖片內容或對話網址
+      const forms = $$(cfg.form);
+      const notices = $$('[role="alert"], [role="status"], [data-sonner-toast], [data-testid*="toast"]')
+        .map(e => norm(e.innerText).slice(0, 120)).filter(Boolean).slice(0, 5);
+      return {
+        path: location.pathname === '/' ? '/' : '/c',
+        forms: forms.length,
+        composerForm: forms.indexOf(form()),
+        thumbs: thumbs(),
+        circles: circles(),
+        fileInputs: $$('input[type="file"]').map(i => ({
+          accept: i.accept, multiple: i.multiple, files: i.files ? i.files.length : 0,
+          inComposerForm: !!form() && form().contains(i),
+        })),
+        notices,
+      };
     }
     case 'insertPrompt': {
       const ed = composerEl();

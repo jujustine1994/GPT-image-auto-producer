@@ -699,6 +699,16 @@ def test_submit_error_closes_tab_and_next_job_gets_new_tab(env):
     assert bridge.ops("submit")[1]["tabId"] != first_tab
 
 
+def test_upload_failed_logs_diagnostics_detail(env):
+    detail = "upload not finished before=0/0 images=2 accepted=2 diag={}"
+    errors = {"a": BridgeError(detail, "UPLOAD_FAILED")}
+    r, bridge, *_ = make(env, section("a"), submit_errors=errors, tabs=1, delay=5)
+    logged = []
+    r._log = lambda msg, level="INFO": logged.append(msg)
+    r.run()
+    assert any("submit -> UPLOAD_FAILED: " + detail in m for m in logged)
+
+
 def test_writeback_failure_no_resubmit(env, monkeypatch):
     def boom(path, tag):
         raise PermissionError("locked")

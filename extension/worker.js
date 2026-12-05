@@ -159,7 +159,13 @@ async function submit(command) {
     if (!uploaded?.ok) fail('NEEDS_USER', 'upload_input_missing');
     const done = await wait(
       p => p.thumbs >= before.thumbs + images.length && p.circles <= before.circles, 90000, 700);
-    if (!done) fail('UPLOAD_FAILED', 'upload not finished');
+    if (!done) {
+      // 診斷只帶結構與計數（不含 prompt／圖片內容），由 runner 記進 app.log
+      let diag = {};
+      try { diag = await pg('uploadDiag'); } catch { /* 頁面已不可用，只回報失敗 */ }
+      fail('UPLOAD_FAILED', `upload not finished before=${before.thumbs}/${before.circles} images=${images.length} `
+        + `accepted=${uploaded.accepted} diag=${JSON.stringify(diag)}`);
+    }
   }
   const turnCount = await typeAndSend(provider, tab.id, command.prompt, command.expiresAt);
   return {turnCount};
