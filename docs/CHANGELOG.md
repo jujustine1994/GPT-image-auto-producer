@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 2026-12-11 — 偵測改版後的「附件額度用完」提示
+
+- 現象：ChatGPT 改版後，額度用完不再放在助理回覆裡，而是對話下方獨立一行「你目前已用完附件額度。升級方案以取得更多，或清晨7:41 後再試。」。舊規則對不到（缺「時間字」「後再試」），助理同時回的拒絕文字又含「性」，被當成 R18 反覆補送、最後 `no_image`，每張都浪費一輪。
+- `extension/providers/chatgpt.js`：新增 `noticePatterns`（「用完附件額度」等具體句型）並掃整頁文字，命中就回報 `limit`，且只帶提示那幾行，避免助理回覆裡的數字干擾恢復時間解析；`limitKeywords.when` 加「後再試」。不含單獨的「附件額度」，避免快用完時的剩餘次數提醒誤判。
+- `src/limits.py`：時段詞新增凌晨／清晨／早上（上午）與傍晚（下午），「清晨7:41 後再試」解析為 07:41，過了就算隔天，再加 120 秒緩衝。
+- 驗證：Python 測試 308 項、`tests/test_providers.mjs` 7 項通過（新增整頁提示偵測、提示在回覆內、無提示仍為 refused、剩餘次數提醒不誤判）。未在真實 ChatGPT 頁面實測：提示的實際 DOM 位置未確認，所以改掃整頁文字。
+
+## 2026-12-10 — 暫停邏輯：prompt 失敗不再誤判為額度、分頁錯誤先自動重試
+
+- 現象：12/9、12/10 多次因 `consecutive_failures` 暫停。日誌顯示失敗多為「R18 重試後仍 `no_image`」（約 15 秒內），是特定 prompt 出不了圖，與額度無關；斷路器卻冷卻 10 分鐘後重送同一批壞 prompt，輪數用完就停。
+- `src/runner.py`：R18 重試後的 `no_image` 不再計入額度斷路器；改計入「連續 prompt 失敗」（含 `refused_r18`、`moderation_blocked`），連續 10 張（`PROMPT_FAILURE_LIMIT`）暫停，原因 `consecutive_prompt_failures`。成功一張或按繼續歸零。沒有 R18 重試的 `no_image`／`refused` 仍走原本的額度斷路器。
+- `tab_lost`、`open_tab_failed`、`extension_unreachable` 先等 30 秒自動重試，最多 2 次（`INFRA_RETRY_LIMIT`），第 3 次才暫停。`tab_lost` 那張本輪標失敗不重送。
+- 驗證：Python 測試新增 4 項（prompt 失敗不冷卻且第 10 張暫停、成功歸零、開分頁失敗自動重試、超過上限才暫停）。未實機驗證。
+
 ## 2026-12-05 — 上傳失敗診斷紀錄
 
 - 後續：使用者重跑後恢復正常，判斷為個案，根因未確認；診斷保留以便再發生時查證。
