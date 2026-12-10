@@ -429,3 +429,32 @@ def test_path_entries_scroll_to_right_end_and_preserve_manual_editing(app, monke
     app.root.update()
     row2_md_entry = app._path_entries[4]
     assert row2_md_entry.xview()[1] == pytest.approx(1.0)
+
+
+def test_max_jobs_apply_button_and_status(app):
+    assert app.lbl_max_jobs_status.cget("text") == "已套用：不限"
+    assert app._applied_max_jobs == 0
+
+    app.max_jobs_var.set(5)
+    assert app.lbl_max_jobs_status.cget("text") == "未套用（目前：不限）"
+    assert app._applied_max_jobs == 0
+
+    app.btn_apply_max_jobs.invoke()
+    assert app._applied_max_jobs == 5
+    assert app.lbl_max_jobs_status.cget("text") == "已套用：最多 5 張"
+
+    # 清空輸入顯示未套用，按套用歸零回不限
+    app.max_jobs_input.delete(0, "end")
+    assert app.lbl_max_jobs_status.cget("text") == "未套用（目前：最多 5 張）"
+    app.btn_apply_max_jobs.invoke()
+    assert app._applied_max_jobs == 0
+    assert app.max_jobs_input.get() == "0"
+    assert app.lbl_max_jobs_status.cget("text") == "已套用：不限"
+
+    # 執行中鎖住、暫停開放、結束解鎖
+    app._set_running_ui(True)
+    assert str(app.btn_apply_max_jobs.cget("state")) == "disabled"
+    app._set_settings_editable(True)
+    assert str(app.btn_apply_max_jobs.cget("state")) == "normal"
+    app._set_running_ui(False)
+    assert str(app.btn_apply_max_jobs.cget("state")) == "normal"

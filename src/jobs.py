@@ -67,15 +67,12 @@ def output_path(job: Job) -> Path:
 
 
 def find_ref(ref_dir: Path, code: str) -> Path | None:
-    """大小寫敏感：Windows 檔案系統不分大小寫，所以用目錄清單精確比對檔名。"""
-    try:
-        names = set(os.listdir(ref_dir))
-    except OSError:
+    """大小寫敏感比對主檔名，副檔名不分大小寫；依 REF_EXTS 優先序回傳第一張圖片。"""
+    matches = find_refs(ref_dir, code)
+    if not matches:
         return None
-    for ext in REF_EXTS:
-        if code + ext in names:
-            return Path(ref_dir) / (code + ext)
-    return None
+    order = {ext: i for i, ext in enumerate(REF_EXTS)}
+    return min(matches, key=lambda p: (order.get(p.suffix.lower(), len(REF_EXTS)), p.name))
 
 
 def _row_jobs(index: int, row: QueueRow, shared_ref_dir: str, failure_limit: int, provider: str = "gpt"):

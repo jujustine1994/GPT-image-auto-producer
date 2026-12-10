@@ -75,6 +75,20 @@ def test_find_ref_extension_order(env):
     assert find_ref(ref, "nope") is None
 
 
+def test_find_ref_case_insensitive_extension_and_priority(env):
+    tmp, ref, out = env
+    (ref / "hero.JPG").write_bytes(b"x")
+    assert find_ref(ref, "hero") == ref / "hero.JPG"
+    (ref / "hero.PNG").write_bytes(b"x")
+    assert find_ref(ref, "hero") == ref / "hero.PNG"
+    (ref / "extra.gif").write_bytes(b"x")
+    assert find_ref(ref, "extra") == ref / "extra.gif"
+    (out / "base shot.JPG").write_bytes(b"x")
+    row = make_row(tmp, out, section("base shot", done="true") + section("next shot", base="base shot"))
+    j = by_tag(build_jobs([row], str(ref))[0])["next shot"]
+    assert j.status == READY and j.images == [out / "base shot.JPG"]
+
+
 def test_same_stem_images_all_attached(env):
     tmp, ref, out = env
     for name in ("product.png", "product.JPG", "product.webp", "product.gif",

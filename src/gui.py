@@ -367,12 +367,20 @@ class ToolApp:
         self.btn_select_all.pack(side="left", padx=2)
         ttk.Label(pick, text="　本次最多跑").pack(side="left")
         self.max_jobs_var = tk.IntVar(value=0)
+        self._applied_max_jobs = 0
         self.max_jobs_input = ttk.Spinbox(pick, from_=0, to=10 ** 6, textvariable=self.max_jobs_var, width=5)
         self.max_jobs_input.pack(side="left", padx=4)
         ttk.Label(pick, text="張（0＝不限）").pack(side="left")
-        self._lockable.append(self.max_jobs_input)
-        ttk.Label(pick, text="（點「跑」欄可勾選／取消；暫停時可改，按繼續生效）",
-                  foreground=STATUS_COLORS["neutral"]).pack(side="left", padx=(6, 0))
+        self.btn_apply_max_jobs = ttk.Button(pick, text="套用", command=self._apply_max_jobs, width=6)
+        self.btn_apply_max_jobs.pack(side="left", padx=(6, 4))
+        self.lbl_max_jobs_status = ttk.Label(pick, font=FS)
+        self.lbl_max_jobs_status.pack(side="left")
+        self.max_jobs_input.bind("<Return>", self._apply_max_jobs)
+        self.max_jobs_var.trace_add("write", lambda *_: self._refresh_max_jobs_status())
+        self._refresh_max_jobs_status()
+        self._lockable += [self.max_jobs_input, self.btn_apply_max_jobs]
+        ttk.Label(lf, text="（點「跑」欄可勾選／取消；暫停時可改，按繼續生效）",
+                  font=FS, foreground=STATUS_COLORS["neutral"]).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
         self._lockable += [self.start_from_input, self.btn_start_from, self.btn_select_all]
 
         # log
@@ -554,11 +562,43 @@ class ToolApp:
         for tab in self.nb.tabs():
             self.nb.tab(tab, state="disabled" if lock and tab != current else "normal")
 
-    def _max_jobs(self) -> int:
+    @staticmethod
+    def _format_max_jobs(n: int) -> str:
+        return "不限" if n <= 0 else f"最多 {n} 張"
+
+    def _parse_max_jobs_input(self) -> int | None:
         try:
-            return max(0, int(self.max_jobs_var.get()))
-        except (tk.TclError, ValueError):
-            return 0
+            raw = str(self.root.getvar(str(self.max_jobs_var))).strip()
+        except tk.TclError:
+            return None
+        if not raw:
+            return None
+        try:
+            val = int(raw)
+        except ValueError:
+            return None
+        return val if val >= 0 else None
+
+    def _refresh_max_jobs_status(self):
+        val = self._parse_max_jobs_input()
+        applied_text = self._format_max_jobs(self._applied_max_jobs)
+        if val is not None and val == self._applied_max_jobs:
+            self.lbl_max_jobs_status.configure(text=f"已套用：{applied_text}", foreground=STATUS_COLORS["ok"])
+        else:
+            self.lbl_max_jobs_status.configure(text=f"未套用（目前：{applied_text}）", foreground=STATUS_COLORS["error"])
+
+    def _apply_max_jobs(self, _event=None) -> int:
+        val = self._parse_max_jobs_input()
+        if val is None:
+            val = 0
+        self._applied_max_jobs = val
+        if str(self.root.getvar(str(self.max_jobs_var))).strip() != str(val):
+            self.max_jobs_var.set(val)
+        self._refresh_max_jobs_status()
+        return self._applied_max_jobs
+
+    def _max_jobs(self) -> int:
+        return self._apply_max_jobs()
 
     def _update_mode_ui(self):
         wiro = self._engine() == "wiro"
