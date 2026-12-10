@@ -33,6 +33,9 @@ R18_RETRY_LIMIT = 3
 STABLE_STATES = ("text", "image", "refused", "limit")
 
 CONSECUTIVE_FAILURE_LIMIT = 3
+PROMPT_FAILURE_LIMIT = 10  # 連續這麼多張是 prompt 本身的問題（R18 重試後仍沒圖、被審核擋）就停下來讓使用者檢查
+INFRA_RETRY_LIMIT = 2      # 分頁遺失／開分頁失敗：先自動重試這麼多次，仍不行才暫停
+INFRA_RETRY_WAIT = 30      # 每次自動重試前等幾秒
 FAILURE_COOLDOWN = 600  # 連續失敗第一次先休息 10 分鐘再重送（實務上多半是短時間額度用完）
 TICK = 2.0
 STATUS_EVERY = 5.0
@@ -105,6 +108,8 @@ class Runner(threading.Thread):
         self._failure_streak: list[str] = []  # 這一串連續失敗的 job key，冷卻後重送
         self._cooldown_rounds = 0             # 已連續休息幾輪還沒成功過一張，達設定輪數再連續失敗就停下來
         self._cooldown_until: float | None = None
+        self._prompt_failures = 0             # 連續幾張是 prompt 本身失敗（不計入額度斷路器），成功或使用者按繼續歸零
+        self._infra_retries = 0               # 分頁遺失／開分頁失敗已自動重試幾次，成功一張或按繼續歸零
         self._lock = threading.Lock()
         self._pending_controls = []
 
@@ -146,6 +151,8 @@ class Runner(threading.Thread):
                 self.scheduler.paused = False
                 self._needs_user_reason = None
                 self._cooldown_rounds = 0  # 使用者確認過了，下一串連續失敗重新計算冷卻輪數
+                self._prompt_failures = 0
+                self._infra_retries = 0
                 self._emit_state("running")
             elif c == "stop":
                 self.stopping = True
@@ -340,6 +347,17 @@ class Runner(threading.Thread):
             self._log(f"paused, needs user -> {reason}", "WARN")
         self._emit_state("needs_user", reason)
 
+    def _infra_problem(self, reason):
+        """分頁遺失、開分頁失敗多半是暫時的：先等一下自動重試，連續超過上限才暫停。"""
+        self._infra_retries += 1
+        if self._infra_retries <= INFRA_RETRY_LIMIT:
+            s = self.scheduler
+            s.next_send_at = max(s.next_send_at, self.clock() + INFRA_RETRY_WAIT)
+            self._log(f"{reason} -> auto retry {self._infra_retries}/{INFRA_RETRY_LIMIT} "
+                      f"in {INFRA_RETRY_WAIT}s", "WARN")
+            return
+        self._needs_user(reason)
+
     # ---- 派工作 ----
 
     def _start(self, job):
@@ -363,7 +381,7 @@ class Runner(threading.Thread):
                 s.on_finished(job.key)
                 self.store.clear(job.key)
                 self._job_event(job, "ready")
-                self._needs_user("extension_unreachable" if e.code in ("TIMEOUT", "CANCELLED") else "open_tab_failed")
+                self._infra_problem("extension_unreachable" if e.code in ("TIMEOUT", "CANCELLED") else "open_tab_failed")
                 return
             self.slots.append(slot)
         slot.job = job
@@ -407,7 +425,7 @@ class Runner(threading.Thread):
             self._needs_user(str(e) or "needs_user")
         elif e.code in ("TAB_CLOSED", "WRONG_TAB"):
             self._mark_failed(job, "tab_lost", e.code)
-            self._needs_user("tab_lost")
+            self._infra_problem("tab_lost")
         elif e.code == "CANCELLED":
             self.scheduler.on_finished(job.key)
         elif e.code == "UPLOAD_FAILED":
@@ -424,7 +442,7 @@ class Runner(threading.Thread):
                   f"{datetime.fromtimestamp(self.scheduler.limit_until):%H:%M}", "WARN")
         self._emit_state("limit_wait", self.scheduler.limit_until)
 
-    def _mark_failed(self, job, reason, detail="", reply=""):
+    def _mark_failed(self, job, reason, detail="", reply="", prompt_specific=False):
         self.scheduler.on_failed(job.key, reason)
         self.store.clear(job.key)
         self._job_event(job, "skipped" if reason == "moderation_blocked" else "failed", reason)
@@ -444,9 +462,14 @@ class Runner(threading.Thread):
             self._log(f"failure list write failed -> {type(e).__name__}", "WARN")
         # 斷路器：額度上限的實際文字沒對到時，每張都會變成 no_image，避免一路刷完整個佇列。
         # R18 被擋證明 ChatGPT 正常在回應、不是額度問題，所以不算、還把計數歸零
-        if reason in ("refused_r18", "moderation_blocked"):
+        if reason in ("refused_r18", "moderation_blocked") or (reason == "no_image" and prompt_specific):
             self._consecutive_failures = 0
             self._failure_streak = []
+            self._prompt_failures += 1
+            if self._prompt_failures >= PROMPT_FAILURE_LIMIT:
+                self._log(f"{self._prompt_failures} consecutive prompt failures, please check the prompts", "WARN")
+                self._prompt_failures = 0
+                self._needs_user("consecutive_prompt_failures")
         elif reason in ("no_image", "refused") and self.USE_FAILURE_BREAKER:
             now = self.clock()
             if self._cooldown_until is not None and now < self._cooldown_until:
@@ -476,12 +499,12 @@ class Runner(threading.Thread):
                   f"{datetime.fromtimestamp(s.limit_until):%H:%M}, then resend them", "WARN")
         self._emit_state("limit_wait", s.limit_until)
 
-    def _fail(self, slot, reason, detail="", close=False, reply=""):
+    def _fail(self, slot, reason, detail="", close=False, reply="", prompt_specific=False):
         job = slot.job
         self._release(slot)
         if close:
             self._close_slot(slot)
-        self._mark_failed(job, reason, detail, reply)
+        self._mark_failed(job, reason, detail, reply, prompt_specific)
 
     # ---- 查狀態 ----
 
@@ -500,7 +523,7 @@ class Runner(threading.Thread):
                 return  # 暫時性，下次再查
             if e.code in ("TAB_CLOSED", "WRONG_TAB"):
                 self._fail(slot, "tab_lost", e.code, close=True)
-                self._needs_user("tab_lost")
+                self._infra_problem("tab_lost")
             else:
                 self._fail(slot, "error", f"status -> {e.code}", close=True)
             return
@@ -553,7 +576,8 @@ class Runner(threading.Thread):
             elif not slot.followed_up:
                 self._follow_up(slot)
             else:
-                self._fail(slot, "no_image", reply=st.get("reply") or "")
+                # R18 重試過＝ChatGPT 有在回應，沒圖是這張 prompt 的問題，不是額度
+                self._fail(slot, "no_image", reply=st.get("reply") or "", prompt_specific=slot.r18_retries > 0)
 
     def _moderation_blocked(self, slot, reply):
         job = slot.job
@@ -663,6 +687,8 @@ class Runner(threading.Thread):
         self._failure_streak = []
         self._cooldown_rounds = 0
         self._cooldown_until = None
+        self._prompt_failures = 0
+        self._infra_retries = 0
         self.scheduler.on_done(job.key)
         self._job_event(job, "done")
         filenames = ", ".join(path.name for path in saved_paths)

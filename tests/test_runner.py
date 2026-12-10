@@ -901,3 +901,68 @@ def test_submit_prepends_prompt_prefix(env):
     ops = bridge.ops("submit")
     assert len(ops) == 1
     assert ops[0]["prompt"].startswith("CUSTOM_PREFIX\n")
+
+
+def _stop_when_paused(r):
+    original_tick = r._tick
+
+    def tick():
+        original_tick()
+        if r.scheduler.paused:
+            r.stop()
+    r._tick = tick
+
+
+def test_prompt_specific_no_image_skips_breaker_but_stops_at_ten(env):
+    # R18 重試後仍沒圖＝prompt 本身的問題：不走額度冷卻，連續 10 張才暫停
+    tags = "abcdefghijkl"
+    script = {t: [{"state": "refused", "reply": R18_REPLY}] * 2 + [{"state": "text"}] * 2 for t in tags}
+    r, bridge, events, md, out, clock = make(env, "".join(section(t) for t in tags), script, tabs=1, delay=5)
+    _stop_when_paused(r)
+    r.run()
+    evts = drain(events)
+    assert ("state", "needs_user", "consecutive_prompt_failures") in evts
+    assert "limit_wait" not in states(evts)
+    assert ("state", "needs_user", "consecutive_failures") not in evts
+    assert len(bridge.ops("submit")) == 10
+
+
+def test_prompt_failure_streak_reset_by_success(env):
+    tags = "abcdefghijkl"
+    script = {t: [{"state": "refused", "reply": R18_REPLY}] * 2 + [{"state": "text"}] * 2 for t in tags if t != "f"}
+    script["f"] = [{"state": "image"}]
+    r, bridge, events, md, out, clock = make(env, "".join(section(t) for t in tags), script, tabs=1, delay=5)
+    r.run()
+    assert ("state", "needs_user", "consecutive_prompt_failures") not in drain(events)
+
+
+def test_open_tab_failure_auto_retries_before_pausing(env):
+    r, bridge, events, md, out, clock = make(env, section("cg a"))
+    original = bridge.command
+    calls = {"n": 0}
+
+    def command(op, timeout=30, **kw):
+        if op == "openTab" and calls["n"] < 2:
+            calls["n"] += 1
+            raise BridgeError("boom", "FAILED")
+        return original(op, timeout=timeout, **kw)
+    bridge.command = command
+    r.run()
+    evts = drain(events)
+    assert "needs_user" not in states(evts)
+    assert (out / "cg a.png").exists()
+
+
+def test_open_tab_failure_pauses_after_retry_limit(env):
+    r, bridge, events, md, out, clock = make(env, section("cg a"))
+    original = bridge.command
+
+    def command(op, timeout=30, **kw):
+        if op == "openTab":
+            raise BridgeError("boom", "FAILED")
+        return original(op, timeout=timeout, **kw)
+    bridge.command = command
+    _stop_when_paused(r)
+    r.run()
+    assert ("state", "needs_user", "open_tab_failed") in drain(events)
+
