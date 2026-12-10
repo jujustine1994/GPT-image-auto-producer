@@ -20,12 +20,12 @@ def _relative(text: str):
 
 def _clock(text: str):
     """回傳 (hour, minute) 24 小時制，找不到回 None。"""
-    m = re.search(r"(上午|下午|中午|晚上)?\s*(\d{1,2})[:：](\d{2})\s*([AaPp]\.?[Mm]\.?)?", text)
+    m = re.search(r"(凌晨|清晨|早上|上午|中午|下午|傍晚|晚上)?\s*(\d{1,2})[:：](\d{2})\s*([AaPp]\.?[Mm]\.?)?", text)
     if not m:
         return None
     zh, h, mi, ampm = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)
-    pm = (ampm and ampm[0].lower() == "p") or zh in ("下午", "晚上")
-    am = (ampm and ampm[0].lower() == "a") or zh == "上午"
+    pm = (ampm and ampm[0].lower() == "p") or zh in ("下午", "傍晚", "晚上")
+    am = (ampm and ampm[0].lower() == "a") or zh in ("凌晨", "清晨", "早上", "上午")
     if pm and h < 12:
         h += 12
     if am and h == 12:

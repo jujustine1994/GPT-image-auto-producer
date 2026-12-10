@@ -38,8 +38,11 @@ export const CONFIG = {
   // 例：「已達 Plus 方案的圖像生成要求上限…19 小時後重置」。上方 limitPatterns 只是額外保險。
   limitKeywords: {
     subject: ['上限', '額度', '配額', '速率限制', '用量', 'limit', 'quota', 'cap'],
-    when: ['重置', '小時', '分鐘', '稍後', '之後再', 'reset', 'hour', 'minute', 'try again', 'later'],
+    when: ['重置', '小時', '分鐘', '稍後', '之後再', '後再試', 'reset', 'hour', 'minute', 'try again', 'later'],
   },
+  // 附件額度用完的提示不在助理回覆裡，而是對話下方的獨立文字（2026-12 改版：「你目前已用完附件額度。…清晨7:41 後再試。」）。
+  // 句型很具體，直接掃整頁文字；刻意不含單獨的「附件額度」，避免快用完時的剩餘次數提醒誤判。
+  noticePatterns: ['用完附件額度', '用完了附件額度', '附件額度已用完', 'used up your attachment', 'reached your attachment', 'attachment limit'],
   limitIgnore: ['工作使用量', 'Work usage', '使用 Work', 'continue using Work'],
   minImageSize: 200,
 };
@@ -52,6 +55,7 @@ export async function pageCommand(cfg, action, args) {
   const has = (text, list) => list.some(p => text.toLowerCase().includes(p.toLowerCase()));
   const isLimit = text => has(text, cfg.limitPatterns)
     || (has(text, cfg.limitKeywords.subject) && has(text, cfg.limitKeywords.when))
+    || has(text, cfg.noticePatterns)
     || has(text, args.limitKeywords || []);
   // 頁面可能同時有兩個輸入框：隱藏殘留的首頁（home）與目前對話（thread）。
   // 首頁那個會一直顯示「停止」，必須取「看得見」的那個；全都看不見（尺寸 0）時退回最後一個。
@@ -110,6 +114,11 @@ export async function pageCommand(cfg, action, args) {
     const clone = ed.cloneNode(true);
     $$(cfg.toolPill, clone).forEach(x => x.remove());
     return clone.innerText || '';
+  }
+  // 整頁中符合額度提示句型的那幾行（提示可能在助理回覆之外）；回報時只帶這幾行，方便解析恢復時間
+  function pageNotice() {
+    const body = (document.body && document.body.innerText) || '';
+    return body.split('\n').map(norm).filter(l => l && has(l, cfg.noticePatterns)).join('\n');
   }
   function circles() { return form() ? $$('circle', form()).length : 0; }
   function thumbs() { return form() ? $$('img', form()).length : 0; }
@@ -236,7 +245,10 @@ export async function pageCommand(cfg, action, args) {
       if (assistantImages(last).length) return {state: 'image', url, turnCount: all.length};
       const text = assistantText(last);
       const banner = bannerText();
-      const limitSource = [text, banner].filter(t => t && !has(t, cfg.limitIgnore)).join('\n');
+      // 有明確的額度提示就只回報提示那幾行，避免助理回覆裡的數字干擾恢復時間解析
+      const notice = pageNotice();
+      const limitSource = notice && !has(notice, cfg.limitIgnore) ? notice
+        : [text, banner].filter(t => t && !has(t, cfg.limitIgnore)).join('\n');
       if (isLimit(limitSource)) return {state: 'limit', message: limitSource.slice(0, 500), url};
       if (!text) return {state: 'generating', url, turnCount: all.length};
       // reply 給工具寫進輸出資料夾的 _失敗清單.md（例如 R18 被擋的原文）

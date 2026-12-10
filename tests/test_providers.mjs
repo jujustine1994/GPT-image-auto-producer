@@ -76,6 +76,45 @@ test('GPT status preserves the full latest assistant reply and prioritizes image
   }
 });
 
+test('GPT detects the attachment-quota notice that sits outside the assistant reply', async () => {
+  const {CONFIG, pageCommand} = PROVIDERS.gpt;
+  const oldDocument = globalThis.document;
+  const oldLocation = globalThis.location;
+  const notice = '你目前已用完附件額度。升級方案以取得更多，或清晨7:41 後再試。';
+  let reply = '抱歉，我無法生成這種結合性癖服裝、頸部固定及人體家具化姿勢的圖像。';
+  let bodyText = `${reply}\n複製\n${notice}\n升級至 Pro`;
+  const turn = {
+    querySelectorAll: selector => selector === CONFIG.turnState ? [{dataset: {talvtTurnState: 'complete'}}] : [],
+    cloneNode: () => ({innerText: reply, querySelectorAll: () => []}),
+  };
+  globalThis.document = {
+    title: '',
+    get body() { return {innerText: bodyText}; },
+    querySelector: () => null,
+    querySelectorAll: selector => selector === CONFIG.turn ? [turn] : [],
+  };
+  globalThis.location = {href: 'https://chatgpt.com/c/fixture'};
+  try {
+    const limit = await pageCommand(CONFIG, 'status', {afterTurn: 0});
+    assert.equal(limit.state, 'limit');
+    assert.equal(limit.message, notice);
+    // 提示就在助理回覆裡也要認得
+    reply = `抱歉，我無法生成。\n${notice}`;
+    bodyText = reply;
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'limit');
+    // 沒有提示時，同樣的拒絕回覆仍是 refused，不能被誤判成額度
+    reply = '抱歉，我無法生成這種圖像。';
+    bodyText = reply;
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'refused');
+    // 快用完的剩餘次數提醒不算用完
+    bodyText = `${reply}\n你還剩 2 個附件額度。`;
+    assert.equal((await pageCommand(CONFIG, 'status', {afterTurn: 0})).state, 'refused');
+  } finally {
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+  }
+});
+
 test('GPT reads the visible thread composer, not the stale hidden home composer', async () => {
   const {CONFIG, pageCommand} = PROVIDERS.gpt;
   const oldDocument = globalThis.document;
