@@ -15,7 +15,7 @@ from datetime import datetime
 
 from bridge import BridgeError
 from chrome import ToolWindows
-from failures import clear_failure, record_failure, record_moderation
+from failures import clear_failure, record_failure, record_failure_log, record_moderation
 from imaging import save_png
 from jobs import apply_selection, build_jobs, job_key, output_path
 from limits import parse_reset_time
@@ -71,6 +71,9 @@ class Slot:
     started_at: float = 0.0
     task_id: str | None = None  # API 模式（Wiro）的任務 ID；網頁模式不用
     submission: dict | None = None  # 本張首次送出的 prompt／參考圖快照
+    turns: list = dataclasses.field(default_factory=list)  # 本張每輪沒出圖／追問的完整回覆
+    current_step: str = "initial"                          # initial / followup / r18_retry / fresh_session
+    current_sent_text: str | None = None                   # 追問時送出的文字；初次／新對話為 None
 
 
 class Runner(threading.Thread):
@@ -96,7 +99,7 @@ class Runner(threading.Thread):
         self.scheduler = Scheduler(p.tabs, p.delay_min, p.delay_max, p.limit_wait_min)
         self.scheduler.random_order = p.random_order
         self._moderation_attempted: set[str] = set()
-        self._moderation_pending: dict = {}  # key → (原始 Job, submission, started_at)
+        self._moderation_pending: dict = {}  # key → (原始 Job, submission, started_at, prior_turns)
         self.job_timeout = p.job_timeout_min * 60
         self.slots: list[Slot] = []
         self.stopping = False
@@ -339,6 +342,18 @@ class Runner(threading.Thread):
         slot.conv_url = None
         slot.reloaded_at = 0.0
         slot.submission = None
+        slot.turns = []
+        slot.current_step = "initial"
+        slot.current_sent_text = None
+
+    def _record_turn(self, slot, state, reply):
+        slot.turns.append({
+            "step": slot.current_step,
+            "sent_text": slot.current_sent_text,
+            "state": state,
+            "reply": reply,
+            "conversation_url": slot.conv_url,
+        })
 
     def _needs_user(self, reason):
         self.scheduler.paused = True
@@ -363,9 +378,9 @@ class Runner(threading.Thread):
     def _start(self, job):
         retry = self._moderation_pending.pop(job.key, None)
         if retry is not None:
-            job, submission, started_at = retry
+            job, submission, started_at, prior_turns = retry
             if self.clock() - started_at > self.job_timeout:
-                self._mark_failed(job, "timeout")
+                self._mark_failed(job, "timeout", turns=prior_turns)
                 return
         s = self.scheduler
         s.on_started(job.key)
@@ -385,6 +400,10 @@ class Runner(threading.Thread):
                 return
             self.slots.append(slot)
         slot.job = job
+        if retry is not None:
+            slot.turns = list(prior_turns)
+            slot.current_step = "fresh_session"
+            slot.current_sent_text = None
         try:
             images = retry[1]["images"] if retry else [{"name": path.name, "mime": mimetypes.guess_type(path.name)[0] or "image/png",
                        "b64": base64.b64encode(path.read_bytes()).decode()} for path in job.images]
@@ -415,6 +434,8 @@ class Runner(threading.Thread):
 
     def _submit_error(self, slot, e):
         job = slot.job
+        turns = list(slot.turns)
+        conv_url = slot.conv_url
         self._release(slot)
         self._close_slot(slot)
         if e.code == "LIMIT":
@@ -424,14 +445,14 @@ class Runner(threading.Thread):
             self._job_event(job, "ready")
             self._needs_user(str(e) or "needs_user")
         elif e.code in ("TAB_CLOSED", "WRONG_TAB"):
-            self._mark_failed(job, "tab_lost", e.code)
+            self._mark_failed(job, "tab_lost", e.code, turns=turns, conv_url=conv_url)
             self._infra_problem("tab_lost")
         elif e.code == "CANCELLED":
             self.scheduler.on_finished(job.key)
         elif e.code == "UPLOAD_FAILED":
-            self._mark_failed(job, "error", f"submit -> {e.code}: {str(e)[:600]}")
+            self._mark_failed(job, "error", f"submit -> {e.code}: {str(e)[:600]}", turns=turns, conv_url=conv_url)
         else:
-            self._mark_failed(job, "error", f"submit -> {e.code}")
+            self._mark_failed(job, "error", f"submit -> {e.code}", turns=turns, conv_url=conv_url)
 
     def _limit(self, job, message):
         now = self.clock()
@@ -442,7 +463,7 @@ class Runner(threading.Thread):
                   f"{datetime.fromtimestamp(self.scheduler.limit_until):%H:%M}", "WARN")
         self._emit_state("limit_wait", self.scheduler.limit_until)
 
-    def _mark_failed(self, job, reason, detail="", reply="", prompt_specific=False):
+    def _mark_failed(self, job, reason, detail="", reply="", prompt_specific=False, turns=(), conv_url=None):
         self.scheduler.on_failed(job.key, reason)
         self.store.clear(job.key)
         self._job_event(job, "skipped" if reason == "moderation_blocked" else "failed", reason)
@@ -454,12 +475,27 @@ class Runner(threading.Thread):
             except (OSError, UnicodeError, SpecError) as e:
                 self._log(f"failure count write failed -> {type(e).__name__}", "ERROR")
                 self._needs_user("failure_count_write_failed")
-        # MD 只寫次數；原因另外記在輸出資料夾的 _失敗清單.md
+        # MD 只寫次數；原因另外記在輸出資料夾的 _失敗清單.md，完整過程追加至 _失敗紀錄.jsonl
         try:
             record_failure(job.out_dir, job.md_path.name, job.tag, reason, reply,
                            datetime.fromtimestamp(self.clock()))
         except OSError as e:
             self._log(f"failure list write failed -> {type(e).__name__}", "WARN")
+        log_turns = list(turns)
+        if not log_turns and reply:
+            log_turns.append({
+                "step": "initial",
+                "sent_text": None,
+                "state": reason,
+                "reply": reply,
+                "conversation_url": conv_url,
+            })
+        try:
+            record_failure_log(job.out_dir, job.md_path, job.tag, self.profile.provider,
+                               "failed", reason, conv_url, log_turns,
+                               datetime.fromtimestamp(self.clock()))
+        except OSError as e:
+            self._log(f"failure log write failed -> {type(e).__name__}", "WARN")
         # 斷路器：額度上限的實際文字沒對到時，每張都會變成 no_image，避免一路刷完整個佇列。
         # R18 被擋證明 ChatGPT 正常在回應、不是額度問題，所以不算、還把計數歸零
         if reason in ("refused_r18", "moderation_blocked") or (reason == "no_image" and prompt_specific):
@@ -501,10 +537,12 @@ class Runner(threading.Thread):
 
     def _fail(self, slot, reason, detail="", close=False, reply="", prompt_specific=False):
         job = slot.job
+        turns = list(slot.turns)
+        conv_url = slot.conv_url
         self._release(slot)
         if close:
             self._close_slot(slot)
-        self._mark_failed(job, reason, detail, reply, prompt_specific)
+        self._mark_failed(job, reason, detail, reply, prompt_specific, turns=turns, conv_url=conv_url)
 
     # ---- 查狀態 ----
 
@@ -560,24 +598,31 @@ class Runner(threading.Thread):
             self._limit(job, st.get("message") or "")
         elif (state in ("refused", "text") and self.profile.provider == "gpt"
               and is_moderation_blocked(st.get("reply") or "")):
-            self._moderation_blocked(slot, st.get("reply") or "")
+            full_reply = st.get("reply") or ""
+            self._record_turn(slot, "moderation_blocked", full_reply)
+            self._moderation_blocked(slot, full_reply)
         elif state == "refused":
-            reply = (st.get("reply") or "")[:300]  # 一般 R18 分類保留既有節錄範圍
+            full_reply = st.get("reply") or ""
+            self._record_turn(slot, "refused", full_reply)
+            reply = full_reply[:300]  # 一般 R18 分類保留既有節錄範圍
             reason = "refused_r18" if any(k in reply for k in self.r18_keywords) else "refused"
             if reason == "refused_r18" and slot.r18_retries < self.r18_retry_limit:
                 slot.r18_retries += 1
                 self._log(f"{job.tag} -> R18 retry {slot.r18_retries}/{self.r18_retry_limit}", "WARN")
-                self._follow_up(slot, self.r18_retry_text)
+                self._follow_up(slot, self.r18_retry_text, step="r18_retry")
                 return
-            self._fail(slot, reason, reply=reply)
+            self._fail(slot, reason, reply=full_reply)
         elif state in ("text", "image"):
             if state == "image":
                 self._collect(slot)
             elif not slot.followed_up:
-                self._follow_up(slot)
+                self._record_turn(slot, "text", st.get("reply") or "")
+                self._follow_up(slot, step="followup")
             else:
+                full_reply = st.get("reply") or ""
+                self._record_turn(slot, "text", full_reply)
                 # R18 重試過＝ChatGPT 有在回應，沒圖是這張 prompt 的問題，不是額度
-                self._fail(slot, "no_image", reply=st.get("reply") or "", prompt_specific=slot.r18_retries > 0)
+                self._fail(slot, "no_image", reply=full_reply, prompt_specific=slot.r18_retries > 0)
 
     def _moderation_blocked(self, slot, reply):
         job = slot.job
@@ -593,7 +638,7 @@ class Runner(threading.Thread):
             self._fail(slot, "moderation_blocked", close=True, reply=reply)
             return
         self._moderation_attempted.add(job.key)
-        self._moderation_pending[job.key] = (copy.deepcopy(job), slot.submission, slot.started_at)
+        self._moderation_pending[job.key] = (copy.deepcopy(job), slot.submission, slot.started_at, list(slot.turns))
         self._release(slot)
         self._close_slot(slot)
         self.scheduler.on_finished(job.key)
@@ -625,10 +670,10 @@ class Runner(threading.Thread):
                 return parsed
         return R18_KEYWORDS
 
-    def _follow_up(self, slot, text=None):
+    def _follow_up(self, slot, text=None, step="followup"):
+        sent_text = self.profile.followup_text if text is None else text
         try:
-            result = self._cmd("followUp", tabId=slot.tab_id,
-                               text=self.profile.followup_text if text is None else text)
+            result = self._cmd("followUp", tabId=slot.tab_id, text=sent_text)
         except BridgeError as e:
             if e.code == "LIMIT":
                 job = slot.job
@@ -639,6 +684,8 @@ class Runner(threading.Thread):
                 self._fail(slot, "error", f"followUp -> {e.code}", close=True)
             return
         slot.followed_up = True
+        slot.current_step = step
+        slot.current_sent_text = sent_text
         slot.stable = None
         slot.after_turn = int(result.get("turnCount", slot.after_turn))
         slot.last_status_at = self.clock()
@@ -682,6 +729,21 @@ class Runner(threading.Thread):
             self._needs_user("writeback_failed")
             return
         elapsed = format_elapsed(self.clock() - slot.started_at)
+        prior_turns = list(slot.turns)
+        if prior_turns:
+            prior_turns.append({
+                "step": slot.current_step,
+                "sent_text": slot.current_sent_text,
+                "state": "image",
+                "reply": "",
+                "conversation_url": slot.conv_url,
+            })
+            try:
+                record_failure_log(job.out_dir, job.md_path, job.tag, self.profile.provider,
+                                   "done", None, slot.conv_url, prior_turns,
+                                   datetime.fromtimestamp(self.clock()))
+            except OSError as e:
+                self._log(f"failure log write failed -> {type(e).__name__}", "WARN")
         self._release(slot)
         self._consecutive_failures = 0
         self._failure_streak = []

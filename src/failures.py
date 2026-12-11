@@ -2,7 +2,7 @@
 
 MD 只寫累計失敗次數、不寫失敗原因，所以另存這份給人看、拿去改 prompt。
 同一份 MD 的同一個 tag 只留最新一列；之後成功產出就自動移除，全部成功就刪掉檔案。
-審查事件另追加至 `_審查紀錄.jsonl`，成功後仍保留。
+審查事件另追加至 `_審查紀錄.jsonl`；沒出圖或曾經追問的完整回覆追加至 `_失敗紀錄.jsonl`，成功後皆保留。
 """
 import re
 import json
@@ -13,6 +13,7 @@ from fsutil import atomic_write_bytes
 from texts import reason_text
 
 FILE_NAME = "_失敗清單.md"
+LOG_FILE_NAME = "_失敗紀錄.jsonl"
 REPLY_LIMIT = 120
 HEADER = ("# 失敗清單\n\n"
           "> GPT 圖片產生器自動產生。成功產出後該列會自動移除；全部成功時這個檔案會被刪掉。\n\n"
@@ -28,6 +29,22 @@ def record_moderation(out_dir, md_path, tag, provider, attempt, reply, conversat
               "tag": tag, "provider": provider, "attempt": attempt,
               "reply": reply, "conversation_url": conversation_url}
     with (Path(out_dir) / "_審查紀錄.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def record_failure_log(out_dir, md_path, tag, provider, outcome, reason, conversation_url, turns, when):
+    """永久保留沒出圖與追問過程的完整站台回覆，成功後不隨失敗清單移除。"""
+    record = {
+        "time": when.isoformat(timespec="seconds"),
+        "md_path": str(md_path),
+        "tag": tag,
+        "provider": provider,
+        "outcome": outcome,
+        "reason": reason,
+        "conversation_url": conversation_url,
+        "turns": list(turns),
+    }
+    with (Path(out_dir) / LOG_FILE_NAME).open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 

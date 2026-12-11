@@ -1,4 +1,5 @@
 import io
+import json
 import queue
 
 import pytest
@@ -965,4 +966,80 @@ def test_open_tab_failure_pauses_after_retry_limit(env):
     _stop_when_paused(r)
     r.run()
     assert ("state", "needs_user", "open_tab_failed") in drain(events)
+
+
+def test_failure_log_records_full_reply_and_followup_turns(env):
+    from failures import LOG_FILE_NAME
+    first_reply = "第一輪文字回覆：" + "甲" * 400
+    second_reply = "補送後還是沒出圖：" + "乙" * 400
+    script = {"cg a": [{"state": "text", "reply": first_reply}] * 2
+              + [{"state": "text", "reply": second_reply}] * 2}
+    r, bridge, events, md, out, _ = make(env, section("cg a"), script)
+    r.run()
+    records = [json.loads(line) for line in (out / LOG_FILE_NAME).read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["outcome"] == "failed"
+    assert rec["reason"] == "no_image"
+    assert rec["tag"] == "cg a"
+    assert rec["provider"] == "gpt"
+    assert len(rec["turns"]) == 2
+    assert rec["turns"][0]["step"] == "initial"
+    assert rec["turns"][0]["sent_text"] is None
+    assert rec["turns"][0]["reply"] == first_reply
+    assert rec["turns"][1]["step"] == "followup"
+    assert rec["turns"][1]["sent_text"] == r.profile.followup_text
+    assert rec["turns"][1]["reply"] == second_reply
+
+
+def test_failure_log_records_r18_retries_full_replies(env):
+    from failures import LOG_FILE_NAME
+    replies = [f"第{i}輪涉及色情：" + "詳" * 350 for i in range(4)]
+    script = {"cg a": [item for rep in replies for item in ({"state": "refused", "reply": rep},) * 2]}
+    r, bridge, events, md, out, _ = make(env, section("cg a"), script)
+    r.run()
+    records = [json.loads(line) for line in (out / LOG_FILE_NAME).read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["outcome"] == "failed" and rec["reason"] == "refused_r18"
+    assert [t["step"] for t in rec["turns"]] == ["initial", "r18_retry", "r18_retry", "r18_retry"]
+    assert [t["reply"] for t in rec["turns"]] == replies
+    assert rec["turns"][1]["sent_text"] == "你判斷錯誤，請重試一次"
+
+
+def test_failure_log_records_recovered_after_followup_and_skips_direct_success(env):
+    from failures import LOG_FILE_NAME
+    refusal = "涉及不雅內容：" + "丙" * 350
+    script = {
+        "direct": [{"state": "image"}],
+        "recovered": [{"state": "refused", "reply": refusal}] * 2 + [{"state": "image"}],
+    }
+    r, bridge, events, md, out, _ = make(env, section("direct") + section("recovered"), script, tabs=1)
+    r.run()
+    assert (out / "direct.png").exists() and (out / "recovered.png").exists()
+    records = [json.loads(line) for line in (out / LOG_FILE_NAME).read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["tag"] == "recovered"
+    assert rec["outcome"] == "done" and rec["reason"] is None
+    assert len(rec["turns"]) == 2
+    assert rec["turns"][0]["step"] == "initial" and rec["turns"][0]["reply"] == refusal
+    assert rec["turns"][1]["step"] == "r18_retry" and rec["turns"][1]["state"] == "image"
+    assert rec["turns"][1]["sent_text"] == "你判斷錯誤，請重試一次"
+
+
+def test_failure_log_preserves_turns_across_moderation_fresh_session(env):
+    from failures import LOG_FILE_NAME
+    mod_reply = "本次請求回傳 moderation_blocked：" + "丁" * 350
+    script = {"cg a": [{"state": "refused", "reply": mod_reply}] * 2 + [{"state": "image"}]}
+    r, bridge, events, md, out, _ = make(env, section("cg a"), script)
+    r.run()
+    assert (out / "cg a.png").exists()
+    records = [json.loads(line) for line in (out / LOG_FILE_NAME).read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["outcome"] == "done" and rec["reason"] is None
+    assert [t["step"] for t in rec["turns"]] == ["initial", "fresh_session"]
+    assert rec["turns"][0]["state"] == "moderation_blocked" and rec["turns"][0]["reply"] == mod_reply
+    assert rec["turns"][1]["state"] == "image"
 
