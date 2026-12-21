@@ -138,9 +138,10 @@ async function submit(command) {
   const ready = await wait(p => p.composer, 30000);
   if (!ready) fail('NEEDS_USER', 'composer_missing');
   if (ready.limit) fail('LIMIT', ready.limit);
-  // 使用者要求：一定在「對話」模式，不能是「工作」
-  if (provider.FLAGS.chatModeSwitch && ready.chatMode === null) fail('NEEDS_USER', 'mode_switch_missing');
-  if (provider.FLAGS.chatModeSwitch && !ready.chatMode) {
+  // 使用者要求：一定在「對話」模式，不能是「工作」。
+  // 2026-12-22 改版後頂部切換鈕消失（預設就是對話），找不到按鈕時直接繼續；
+  // 舊版頁面（按鈕還在、停在「工作」）仍會切回「對話」，切不過去才暫停。
+  if (provider.FLAGS.chatModeSwitch && ready.chatMode === false) {
     // 頁面剛載入時 React 可能還沒接上事件，點擊會被忽略，所以重試幾次
     let switched = null;
     for (let attempt = 0; attempt < 5 && !switched; attempt++) {
