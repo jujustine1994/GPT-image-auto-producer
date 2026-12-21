@@ -26,9 +26,8 @@ export const CONFIG = {
   userUnit: '[data-chatgpt-search-unit-key$=":user"]',
   loginButtons: '[data-testid="login-button"], a[href*="/auth/login"]',
   assistantPrefixes: ['ChatGPT 說：', 'ChatGPT said:', 'ChatGPT 說:'],
-  // 拒絕：符合任一就回報 refused；runner 判定 R18 時最多補送三次。
-  // R18 詞即使沒搭配「違反」也判被拒；不放單字「性」，避免一般文字回覆誤判。
-  refusePatterns: ['內容政策', '違反', '色情', '不雅', '詐欺', '詐騙', '裸', '阻擋', '無法協助', '無法產生', '無法生成', '不能協助', '圖像生成失敗', '圖片生成失敗',
+  // 拒絕：符合任一就回報 refused；runner 判定違規時最多補送三次。
+  refusePatterns: ['內容政策', '違反', '詐欺', '詐騙', '阻擋', '無法協助', '無法產生', '無法生成', '不能協助', '圖像生成失敗', '圖片生成失敗',
     'content policy', 'violate', "can't help", 'cannot help', "I can't create", "I can't generate", 'unable to generate',
     'Image generation failed'],
   // 產圖額度上限（刻意不含「工作使用量」：Work 額度用完時對話模式仍可產圖）
@@ -251,7 +250,7 @@ export async function pageCommand(cfg, action, args) {
         : [text, banner].filter(t => t && !has(t, cfg.limitIgnore)).join('\n');
       if (isLimit(limitSource)) return {state: 'limit', message: limitSource.slice(0, 500), url};
       if (!text) return {state: 'generating', url, turnCount: all.length};
-      // reply 給工具寫進輸出資料夾的 _失敗清單.md（例如 R18 被擋的原文）
+      // reply 給工具寫進輸出資料夾的 _失敗清單.md（例如違規被擋的原文）
       if (has(text, cfg.refusePatterns)) return {state: 'refused', url, reply: text};
       return {state: 'text', url, reply: text};
     }

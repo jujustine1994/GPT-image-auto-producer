@@ -88,14 +88,14 @@ def test_defaults():
     assert (p.tabs, p.delay_min, p.delay_max, p.limit_wait_min, p.job_timeout_min) == (2, 30, 90, 60, 10)
     assert p.followup_text == "請直接生成圖片，不要提問。"
     assert p.r18_retry_limit == 3
-    assert p.r18_retry_text == "你判斷錯誤，請重試一次"
-    assert "色情" in p.r18_keywords
+    assert p.r18_retry_text == "請重試一次"
+    assert p.r18_keywords == ""
 
 
 def test_parse_r18_keywords():
     from profiles import parse_r18_keywords
     assert parse_r18_keywords("") == ()
-    assert parse_r18_keywords("色情, 性， 不雅\n詐欺\r\n裸, 色情") == ("色情", "性", "不雅", "詐欺", "裸")
+    assert parse_r18_keywords("暴力, 恐怖， 仇恨\n詐欺\r\n血腥, 暴力") == ("暴力", "恐怖", "仇恨", "詐欺", "血腥")
 
 
 def test_profile_prompt_prefix_roundtrip(tmp_path):

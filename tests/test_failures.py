@@ -4,7 +4,7 @@ import json
 from failures import FILE_NAME, LOG_FILE_NAME, clear_failure, read_failures, record_failure, record_failure_log
 
 WHEN = datetime(2026, 10, 20, 15, 50)
-REFUSAL = "非常抱歉，但我們創作的圖像可能違反了我們關於裸露、性或色情內容的防範機制。如果你認為此判定有誤，請重試或編輯你的提示詞。"
+REFUSAL = "非常抱歉，但我們創作的圖像可能違反了我們關於暴力、血腥或恐怖內容的防範機制。如果你認為此判定有誤，請重試或編輯你的提示詞。"
 
 
 def test_record_creates_readable_markdown(tmp_path):
@@ -12,7 +12,7 @@ def test_record_creates_readable_markdown(tmp_path):
     text = (tmp_path / FILE_NAME).read_text(encoding="utf-8")
     assert text.startswith("# 失敗清單")
     assert "| 2026-10-20 15:50 | cg.md | cg a | 被 ChatGPT 拒絕 |" in text
-    assert "裸露、性或色情內容" in text
+    assert "暴力、血腥或恐怖內容" in text
 
 
 def test_same_tag_is_updated_not_duplicated(tmp_path):
@@ -57,7 +57,7 @@ def test_record_failure_log_appends_full_turns_without_truncation(tmp_path):
     turns = [
         {"step": "initial", "sent_text": None, "state": "refused", "reply": long_reply,
          "conversation_url": "https://chatgpt.com/c/1"},
-        {"step": "r18_retry", "sent_text": "你判斷錯誤，請重試一次", "state": "text", "reply": "第二輪：" + "回" * 400,
+        {"step": "r18_retry", "sent_text": "請重試一次", "state": "text", "reply": "第二輪：" + "回" * 400,
          "conversation_url": "https://chatgpt.com/c/1"},
     ]
     record_failure(tmp_path, "cg.md", "cg a", "no_image", long_reply, WHEN)
@@ -72,6 +72,6 @@ def test_record_failure_log_appends_full_turns_without_truncation(tmp_path):
     first, second = json.loads(lines[0]), json.loads(lines[1])
     assert first["outcome"] == "failed" and first["reason"] == "no_image"
     assert first["turns"][0]["reply"] == long_reply
-    assert first["turns"][1]["sent_text"] == "你判斷錯誤，請重試一次"
+    assert first["turns"][1]["sent_text"] == "請重試一次"
     assert len(first["turns"][1]["reply"]) == 404
     assert second["outcome"] == "done" and second["reason"] is None

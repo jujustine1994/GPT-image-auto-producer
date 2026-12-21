@@ -41,8 +41,8 @@ class Profile:
     failure_limit: int = 3           # MD 累計失敗達 N 次跳過，0＝不限
     breaker_cooldown_min: int = 10   # 連續 3 張失敗後休息幾分鐘再重送
     breaker_cooldown_rounds: int = 1 # 連續幾輪（每輪 3 張）休息後仍失敗才停下來
-    r18_retry_text: str = "你判斷錯誤，請重試一次"
-    r18_keywords: str = "色情, 性, 不雅, 詐欺, 詐騙, 裸, 不足, 額度"
+    r18_retry_text: str = "請重試一次"
+    r18_keywords: str = ""
     limit_keywords: str = "額度不足, quota exhausted"
 
 

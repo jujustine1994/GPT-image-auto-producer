@@ -26,14 +26,14 @@ from scheduler import Scheduler
 
 RUN_REASONS = ("no_image", "refused", "refused_r18", "timeout", "tab_lost", "error", "writeback_failed",
                "too_many_refs", "moderation_blocked")
-# 被拒回覆含任一個就算 R18 因素（使用者指定）。R18 被擋＝ChatGPT 正常在回應，不算進斷路器
-R18_KEYWORDS = ("色情", "性", "不雅", "詐欺", "詐騙", "裸")
-R18_RETRY_TEXT = "你判斷錯誤，請重試一次"
+# 被拒回覆含任一個就算違規因素（使用者指定）。違規被擋＝ChatGPT 正常在回應，不算進斷路器
+R18_KEYWORDS = ()
+R18_RETRY_TEXT = "請重試一次"
 R18_RETRY_LIMIT = 3
 STABLE_STATES = ("text", "image", "refused", "limit")
 
 CONSECUTIVE_FAILURE_LIMIT = 3
-PROMPT_FAILURE_LIMIT = 10  # 連續這麼多張是 prompt 本身的問題（R18 重試後仍沒圖、被審核擋）就停下來讓使用者檢查
+PROMPT_FAILURE_LIMIT = 10  # 連續這麼多張是 prompt 本身的問題（違規重試後仍沒圖、被審核擋）就停下來讓使用者檢查
 INFRA_RETRY_LIMIT = 2      # 分頁遺失／開分頁失敗：先自動重試這麼多次，仍不行才暫停
 INFRA_RETRY_WAIT = 30      # 每次自動重試前等幾秒
 FAILURE_COOLDOWN = 600  # 連續失敗第一次先休息 10 分鐘再重送（實務上多半是短時間額度用完）
@@ -497,7 +497,7 @@ class Runner(threading.Thread):
         except OSError as e:
             self._log(f"failure log write failed -> {type(e).__name__}", "WARN")
         # 斷路器：額度上限的實際文字沒對到時，每張都會變成 no_image，避免一路刷完整個佇列。
-        # R18 被擋證明 ChatGPT 正常在回應、不是額度問題，所以不算、還把計數歸零
+        # 違規被擋證明 ChatGPT 正常在回應、不是額度問題，所以不算、還把計數歸零
         if reason in ("refused_r18", "moderation_blocked") or (reason == "no_image" and prompt_specific):
             self._consecutive_failures = 0
             self._failure_streak = []
@@ -604,11 +604,11 @@ class Runner(threading.Thread):
         elif state == "refused":
             full_reply = st.get("reply") or ""
             self._record_turn(slot, "refused", full_reply)
-            reply = full_reply[:300]  # 一般 R18 分類保留既有節錄範圍
+            reply = full_reply[:300]  # 一般違規分類保留既有節錄範圍
             reason = "refused_r18" if any(k in reply for k in self.r18_keywords) else "refused"
             if reason == "refused_r18" and slot.r18_retries < self.r18_retry_limit:
                 slot.r18_retries += 1
-                self._log(f"{job.tag} -> R18 retry {slot.r18_retries}/{self.r18_retry_limit}", "WARN")
+                self._log(f"{job.tag} -> 違規 retry {slot.r18_retries}/{self.r18_retry_limit}", "WARN")
                 self._follow_up(slot, self.r18_retry_text, step="r18_retry")
                 return
             self._fail(slot, reason, reply=full_reply)
@@ -621,7 +621,7 @@ class Runner(threading.Thread):
             else:
                 full_reply = st.get("reply") or ""
                 self._record_turn(slot, "text", full_reply)
-                # R18 重試過＝ChatGPT 有在回應，沒圖是這張 prompt 的問題，不是額度
+                # 違規重試過＝ChatGPT 有在回應，沒圖是這張 prompt 的問題，不是額度
                 self._fail(slot, "no_image", reply=full_reply, prompt_specific=slot.r18_retries > 0)
 
     def _moderation_blocked(self, slot, reply):

@@ -265,13 +265,13 @@ def test_parallel_uses_wiro_setting_without_random_delay(tmp_path):
 
 def test_refusal_is_recorded_without_retry(tmp_path):
     from failures import read_failures
-    client = FakeClient(script={"a": [{"status": "task_postprocess_end", "pexit": "1", "debugerror": "nsfw content blocked"}]})
+    client = FakeClient(script={"a": [{"status": "task_postprocess_end", "pexit": "1", "debugerror": "unsafe content blocked"}]})
     r, events, md, out, *_ = make(tmp_path, section("a"), client)
     r.run()
     assert len(client.runs) == 1
     rows = read_failures(out)
     assert rows[0]["reason"] == "被 ChatGPT 拒絕" or "拒絕" in rows[0]["reason"]
-    assert "nsfw" in rows[0]["reply"]
+    assert "unsafe" in rows[0]["reply"]
     assert "- 失敗次數：1\n" in md.read_text(encoding="utf-8")
 
 
@@ -302,7 +302,7 @@ def test_balance_and_auth_pause_for_user(tmp_path, code, reason):
 
 def test_failures_are_not_retried_and_do_not_pause(tmp_path):
     # Wiro 不重試：每張失敗只送一次，也不因連續失敗停下來
-    bad = [{"status": "task_postprocess_end", "pexit": "1", "debugerror": "nsfw blocked"}]
+    bad = [{"status": "task_postprocess_end", "pexit": "1", "debugerror": "unsafe blocked"}]
     client = FakeClient(script={t: bad for t in "abcde"})
     r, events, *_ = make(tmp_path, "".join(section(t) for t in "abcde"), client)
     run_until_paused_or_done(r)

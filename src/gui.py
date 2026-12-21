@@ -268,7 +268,7 @@ class ToolApp:
         self.failure_limit_var = tk.IntVar(value=3)
         self.breaker_min_var = tk.IntVar(value=10)
         self.breaker_rounds_var = tk.IntVar(value=1)
-        self.r18_retry_text_var = tk.StringVar(value="你判斷錯誤，請重試一次")
+        self.r18_retry_text_var = tk.StringVar(value=Profile().r18_retry_text)
         self.r18_keywords_var = tk.StringVar(value=Profile().r18_keywords)
         self.limit_keywords_var = tk.StringVar(value=Profile().limit_keywords)
         # 不設實際上限（使用者要求）；數字框的 to 只是上下箭頭的範圍，也可以直接打字

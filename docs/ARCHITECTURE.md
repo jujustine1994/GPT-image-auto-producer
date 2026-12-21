@@ -17,9 +17,9 @@
 - 產圖速率限制：ChatGPT 是用助理文字回覆（「目前因圖片生成速率限制…需要等待約 3 分鐘」），不是橫幅；status 先比對 `limitPatterns` 再判斷 text，解析出等待時間＋120 秒緩衝後自動續跑
 - 附件額度用完的提示在助理回覆之外：`noticePatterns` 掃整頁文字，命中即 `limit`，只回報提示行（見 PITFALLS P9）
 - GPT 的設定視窗可編輯額度關鍵字，命中任一詞即視為額度不足；既有固定額度規則仍有效。額度判斷優先於拒絕及補送；找不到時間時採用「上限等待」設定。舊設定檔載入時保留原違規關鍵字並加入「不足」「額度」，額度關鍵字隨設定檔儲存。
-- 只回文字時補送一次設定文字，仍沒圖則標失敗；一般被拒直接標失敗。被拒回覆前 300 字命中違規關鍵字（預設「色情」「性」「不雅」「詐欺」「詐騙」「裸」，可在 Profile / GUI 自訂）即歸為 R18，每張最多補送設定次數（預設 3 次，可設 0~10 次，0＝不重試）之設定文字（預設「你判斷錯誤，請重試一次」，可自訂），仍被拒才標 `refused_r18`；重試次數隨工作釋放歸零，與一般文字補送分別計數，沿用單張原有逾時。連續 3 張一般失敗（`refused`／`no_image`）先當作短時間額度用完：休息 `breaker_cooldown_min` 分鐘（預設 10，沿用額度等待狀態，可按「立即恢復」）後重送這 3 張，冷卻期間才回報的同類失敗也一併重送；已連續休息 `breaker_cooldown_rounds` 輪（預設 1，GUI 設定「失敗次數」分頁）仍沒成功任何一張，下一串連續 3 張失敗才暫停交給使用者。成功一張或使用者按「繼續」會把輪數歸零。注意 MD 累計失敗門檻（`failure_limit`，預設 3）仍生效：輪數設大於 2 時，同一張圖累計失敗達門檻會被跳過、不會再重送，需一併調高或設 0；`refused_r18` 不計入並把計數歸零。
+- 只回文字時補送一次設定文字，仍沒圖則標失敗；一般被拒直接標失敗。被拒回覆前 300 字命中違規關鍵字（預設空白，可在 Profile / GUI 自訂）即歸為違規，每張最多補送設定次數（預設 3 次，可設 0~10 次，0＝不重試）之設定文字（預設「請重試一次」，可自訂），仍被拒才標 `refused_r18`；重試次數隨工作釋放歸零，與一般文字補送分別計數，沿用單張原有逾時。連續 3 張一般失敗（`refused`／`no_image`）先當作短時間額度用完：休息 `breaker_cooldown_min` 分鐘（預設 10，沿用額度等待狀態，可按「立即恢復」）後重送這 3 張，冷卻期間才回報的同類失敗也一併重送；已連續休息 `breaker_cooldown_rounds` 輪（預設 1，GUI 設定「失敗次數」分頁）仍沒成功任何一張，下一串連續 3 張失敗才暫停交給使用者。成功一張或使用者按「繼續」會把輪數歸零。注意 MD 累計失敗門檻（`failure_limit`，預設 3）仍生效：輪數設大於 2 時，同一張圖累計失敗達門檻會被跳過、不會再重送，需一併調高或設 0；`refused_r18` 不計入並把計數歸零。
 - 失敗清單：每個輸出資料夾的 `_失敗清單.md`（`src/failures.py`），同一 MD＋tag 只留最新一列，含 ChatGPT 回覆節錄（status 回傳的 `reply`）；成功產出後移除，全部成功就刪檔。MD 不寫失敗原因
-- GPT 審查攔截窄規則：最新完整回覆含 `moderation_blocked`，或明確輸入／輸出階段＋審查／審核／安全＋附近 80 字內拒絕／攔截／阻擋（排除「沒有被攔截」等否定片語），優先於一般 R18 與文字補送；圖片、額度限制優先。單獨「sexual」「內容審查」「生成失敗」不命中。一般 R18 仍只看前 300 字；Grok／Gemini／Wiro 不套用新規則。
+- GPT 審查攔截窄規則：最新完整回覆含 `moderation_blocked`，或明確輸入／輸出階段＋審查／審核／安全＋附近 80 字內拒絕／攔截／阻擋（排除「沒有被攔截」等否定片語），優先於一般違規與文字補送；圖片、額度限制優先。單獨「sexual」「內容審查」「生成失敗」不命中。一般違規仍只看前 300 字；Grok／Gemini／Wiro 不套用新規則。
 - 每張每輪第一次命中時保留首次送出的 Prompt（含前綴）與參考圖 bytes 快照，關閉舊分頁，優先換新分頁送一次。沿用全域送出間隔、暫停／停止、額度等待與原單張逾時；不重複占用本次張數額度。再次命中即 `skipped/moderation_blocked`，最終失敗次數加 1、記失敗清單，不計入一般連續失敗斷路器、不改 Prompt 或待審狀態。新分頁暫時失敗後仍保留快照。
 - 每次審查命中追加至輸出資料夾 `_審查紀錄.jsonl`：時間、MD 路徑、tag、provider、第幾次命中、完整回覆、對話網址。成功後仍保留；內容為助理自述，並非已驗證的系統診斷。
 - 節奏設定沒有上限（`profiles.normalize` 只擋分頁 < 1、負數間隔、最長 < 最短），GUI 讀值也走同一個函式
@@ -43,14 +43,14 @@
 
 ## Wiro API 模式
 
-- `src/wiro.py`：只用標準函式庫的 Wiro 用戶端。`POST /Run/{owner}/{model}`（multipart，每張參考圖各一個 `inputImage` 欄位，順序同網頁版：底圖 → 人物）→ `POST /Task/Detail` 輪詢 → 下載 `outputs[0].url`（CDN，不帶金鑰）。`task_postprocess_end`／`task_cancel` 才算結束，`pexit == "0"` 才算成功；`task_error` 不是終點。`debugerror` 含 moderation／safety／nsfw 等字樣歸 `refused`，其他歸 `error`。
+- `src/wiro.py`：只用標準函式庫的 Wiro 用戶端。`POST /Run/{owner}/{model}`（multipart，每張參考圖各一個 `inputImage` 欄位，順序同網頁版：底圖 → 人物）→ `POST /Task/Detail` 輪詢 → 下載 `outputs[0].url`（CDN，不帶金鑰）。`task_postprocess_end`／`task_cancel` 才算結束，`pexit == "0"` 才算成功；`task_error` 不是終點。`debugerror` 含 moderation／safety 等字樣歸 `refused`，其他歸 `error`。
 - 驗證：只填 API key 就只送 `x-api-key`；有填 secret 時加 `x-nonce`（Unix 秒）與 `x-signature = HMAC-SHA256(key=API_KEY, msg=API_SECRET+NONCE)` hex。金鑰存 `runtime/wiro.json`（gitignore），不進設定檔與 log；log 只記錯誤代碼與 HTTP status。
 - 內建模型表 `wiro.MODELS`（Seedream v4、v4.5、v4.5 uncensored、v5 lite、v5 lite uncensored、v5 pro、v5 pro uncensored；參數照各模型頁 llms.txt，2026-10-25）：select 參數做成下拉選單，`fixed` 照送（`maxImages=1`），`max_refs` 超過就送出前標 `too_many_refs`。其他模型 ID 可手填，只送 prompt＋參考圖。
 - `src/wiro_runner.py`：`WiroRunner(Runner)` 沿用佇列、勾選、張數上限、暫停／停止、`_save_result`（存 PNG、寫回 MD、失敗清單）；不開分頁。同時跑幾張＝`wiro_parallel`（換成 `scheduler.tabs`），不用隨機間隔，逾時用 `wiro_timeout_min` 並呼叫 `Task/Kill`。
-- 不重試（使用者指定）：失敗直接記失敗清單、跑下一張；沒有補送、R18 重試、冷卻重送，也不跑連續失敗斷路器（`USE_FAILURE_BREAKER = False`）。併發上限（錯誤 96）、429、網路錯誤不算失敗：這張退回待跑，約 2 分鐘後再送。餘額不足（97）、金鑰無效（401／403）暫停等使用者。
+- 不重試（使用者指定）：失敗直接記失敗清單、跑下一張；沒有補送、違規重試、冷卻重送，也不跑連續失敗斷路器（`USE_FAILURE_BREAKER = False`）。併發上限（錯誤 96）、429、網路錯誤不算失敗：這張退回待跑，約 2 分鐘後再送。餘額不足（97）、金鑰無效（401／403）暫停等使用者。
 - 花費：成功任務的 `chargedcost`（還沒入帳就用 `totalcost`）累加成本輪已花，事件 `("cost", spent)` 更新 GUI；`wiro_budget` > 0 時送滿就暫停（`wiro_budget`）。餘額查詢 `POST /Wallet/List`，文件沒寫回傳格式，找名稱含 balance 的數字欄位，找不到就提示到後台看。
 - 中途關閉：送出後把任務 ID 以 `wiro:<taskid>` 存進 `store.conversation_url`；下次 WiroRunner 開始時 `_handle_stale` 讀回，同一張直接接回原任務取圖，不重送、不重複付費。
-- 未實測（還沒有 API key）：多張參考圖的 multipart 欄位寫法、錯誤 96／97 的實際回傳格式、`Wallet/List` 格式、簽章 hex 編碼、uncensored 模型對 NSFW 的實際表現。
+- 未實測（還沒有 API key）：多張參考圖的 multipart 欄位寫法、錯誤 96／97 的實際回傳格式、`Wallet/List` 格式、簽章 hex 編碼。
 
 ## 目錄結構
 

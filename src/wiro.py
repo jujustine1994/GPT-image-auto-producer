@@ -61,7 +61,7 @@ def max_refs(model: str) -> int | None:
     return spec["max_refs"] if spec else None
 HTTP_TIMEOUT = 120  # 上傳多張參考圖要時間
 FINAL_STATUSES = ("task_postprocess_end", "task_cancel")
-REFUSE_HINTS = ("moderation", "safety", "policy", "content_policy", "nsfw", "blocked", "rejected")
+REFUSE_HINTS = ("moderation", "safety", "policy", "content_policy", "blocked", "rejected")
 REPLY_LIMIT = 300
 
 

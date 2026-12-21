@@ -41,11 +41,11 @@
 - **解法**：視窗依 `winfo_reqheight` 與螢幕高度計算；列高用字型 `linespace + 8`
 
 ## P9: 附件額度用完的提示在助理回覆之外（2026-12 改版）
-- **問題**：額度用完時對話下方多一行「你目前已用完附件額度。升級方案以取得更多，或清晨7:41 後再試。」，不在助理回覆或 `aside[role=status]` 內；助理同時回的拒絕文字可能含「性」而被當 R18 反覆重試，最後 `no_image`
+- **問題**：額度用完時對話下方多一行「你目前已用完附件額度。升級方案以取得更多，或清晨7:41 後再試。」，不在助理回覆或 `aside[role=status]` 內；助理同時回的拒絕文字可能含「性」而被當違規反覆重試，最後 `no_image`
 - **解法**：`noticePatterns` 掃整頁文字，命中回報 `limit` 並只帶提示行；`limits.py` 認得清晨／凌晨／早上／傍晚
 - **注意**：提示實際 DOM 位置未實測，所以掃整頁；句型改了要更新 `noticePatterns`。不要放單獨的「附件額度」（快用完的提醒會誤判）
 
 ## P8: ChatGPT 頁面有兩個輸入框，抓第一個會讀到殘留的「停止」
-- **問題**：頁面同時存在隱藏的首頁輸入框（`data-composer-placement="home"`，尺寸 0×0、送出鈕卡在「停止」）和可見的對話輸入框（`thread`）。`querySelector` 取第一個（home）時：`status` 永遠 `generating`（有圖或拒絕文字也進不了取圖／補送）、補送文字插到隱藏輸入框而 `send_disabled`（2026-11-21 實測，18 筆 timeout、R18 補送失效）
+- **問題**：頁面同時存在隱藏的首頁輸入框（`data-composer-placement="home"`，尺寸 0×0、送出鈕卡在「停止」）和可見的對話輸入框（`thread`）。`querySelector` 取第一個（home）時：`status` 永遠 `generating`（有圖或拒絕文字也進不了取圖／補送）、補送文字插到隱藏輸入框而 `send_disabled`（2026-11-21 實測，18 筆 timeout、違規補送失效）
 - **解法**：`composerEl()` 取 `getClientRects().length > 0` 的輸入框，沒有就退回最後一個；`form()`、`send`、`insertPrompt` 等都經過它
 - **禁止**：用重載原對話、重送 prompt、點停止鈕、偽造 `visibilityState`／rAF 當修法（皆實測無效或治標）；不要再用 `$(cfg.composer)` 直接取第一個輸入框

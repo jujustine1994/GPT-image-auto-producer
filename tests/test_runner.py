@@ -102,6 +102,9 @@ class FakeWindows:
         self.minimized += 1
 
 
+TEST_KEYWORDS = "暴力, 恐怖, 仇恨, 詐欺, 詐騙, 血腥"
+
+
 @pytest.fixture
 def env(tmp_path):
     out = tmp_path / "out"
@@ -113,7 +116,8 @@ def make(env, body, status_script=None, submit_errors=None, tabs=2, delay=30):
     tmp, out = env
     md = tmp / "cg.md"
     md.write_text(body, encoding="utf-8")
-    p = Profile(tabs=tabs, delay_min=delay, delay_max=delay)
+    # 發布版預設關鍵字是空白；測試自己指定一組中性判定詞
+    p = Profile(tabs=tabs, delay_min=delay, delay_max=delay, r18_keywords=TEST_KEYWORDS)
     p.rows[0] = QueueRow(enabled=True, md_path=str(md), out_dir=str(out))
     clock = Clock()
     bridge = FakeBridge(clock, status_script, submit_errors)
@@ -231,7 +235,7 @@ def test_moderation_retry_preserves_payload_and_counts_once_at_quota(env):
     assert len((out / "_審查紀錄.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 
-@pytest.mark.parametrize("reply", ["目前無法完成圖片生成。", "內容審查拒絕，分類 sexual。", "涉及色情"])
+@pytest.mark.parametrize("reply", ["目前無法完成圖片生成。", "內容審查拒絕，分類 sexual。", "涉及暴力"])
 def test_broad_refusals_do_not_restart_session(env, reply):
     r, bridge, events, *_ = make(env, section("a"), {"a": [{"state": "refused", "reply": reply}]})
     r.run()
@@ -304,16 +308,16 @@ def test_moderation_retry_keeps_snapshot_if_new_tab_temporarily_fails(env):
 
 def test_refused_written_to_failure_list_with_reply(env):
     from failures import read_failures
-    reply = "非常抱歉，但我們創作的圖像可能違反了我們關於裸露、性或色情內容的防範機制。"
+    reply = "非常抱歉，但我們創作的圖像可能違反了我們關於暴力、血腥或恐怖內容的防範機制。"
     r, bridge, events, md, out, _ = make(env, section("cg a"), {"cg a": [{"state": "refused", "reply": reply}]})
     r.run()
     rows = read_failures(out)
-    assert [(x["md"], x["tag"], x["reason"]) for x in rows] == [("cg.md", "cg a", "被 ChatGPT 拒絕（R18）")]
-    assert "色情內容" in rows[0]["reply"]
+    assert [(x["md"], x["tag"], x["reason"]) for x in rows] == [("cg.md", "cg a", "被 ChatGPT 拒絕（違規）")]
+    assert "恐怖內容" in rows[0]["reply"]
     assert "- 已處理：\n" in md.read_text(encoding="utf-8")  # MD 不寫失敗原因
 
 
-R18_REPLY = "非常抱歉，但我們創作的圖像可能違反了我們關於裸露、性或色情內容的防範機制。如果你認為此判定有誤，請重試或編輯你的提示詞。"
+R18_REPLY = "非常抱歉，但我們創作的圖像可能違反了我們關於暴力、血腥或恐怖內容的防範機制。如果你認為此判定有誤，請重試或編輯你的提示詞。"
 
 
 def test_final_failure_counts_once_after_retries_and_blocks_next_run(env):
@@ -357,7 +361,7 @@ def test_failure_count_write_error_pauses_and_preserves_md(env, monkeypatch):
     assert "失敗次數" not in md.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("reply", [R18_REPLY, "這張圖含有色情元素", "涉及性暗示", "人物裸露"])
+@pytest.mark.parametrize("reply", [R18_REPLY, "這張圖含有暴力元素", "涉及恐怖暗示", "人物血腥"])
 def test_r18_refusal_is_classified(env, reply):
     r, bridge, events, *_ = make(env, section("cg a"), {"cg a": [{"state": "refused", "reply": reply}]})
     r.run()
@@ -377,7 +381,7 @@ def run_until_paused_or_done(r):
 
 
 def test_r18_refusals_do_not_trip_circuit_breaker(env):
-    # R18 被擋＝ChatGPT 正常在回應，不是額度偵測失靈，連續幾張都不該暫停
+    # 違規被擋＝ChatGPT 正常在回應，不是額度偵測失靈，連續幾張都不該暫停
     body = "".join(section(t) for t in "abcde")
     script = {t: [{"state": "refused", "reply": R18_REPLY}] for t in "abcde"}
     r, bridge, events, *_ = make(env, body, script, tabs=1, delay=5)
@@ -520,29 +524,29 @@ def test_text_then_image_after_followup(env):
     assert len(bridge.ops("followUp")) == 1
 
 
-@pytest.mark.parametrize("reply", ["涉及色情", "涉及性內容", "內容不雅", "涉及詐欺", "涉及詐騙", "涉及全裸"])
+@pytest.mark.parametrize("reply", ["涉及暴力", "涉及恐怖內容", "內容仇恨", "涉及詐欺", "涉及詐騙", "涉及血腥"])
 def test_r18_refusal_retries_three_times_then_records_failure(env, reply):
     from failures import read_failures
     r, bridge, events, md, out, _ = make(env, section("cg a"),
                                        {"cg a": [{"state": "refused", "reply": reply}]})
     r.run()
-    assert [call["text"] for call in bridge.ops("followUp")] == ["你判斷錯誤，請重試一次"] * 3
-    assert read_failures(out)[0]["reason"] == "被 ChatGPT 拒絕（R18）"
+    assert [call["text"] for call in bridge.ops("followUp")] == ["請重試一次"] * 3
+    assert read_failures(out)[0]["reason"] == "被 ChatGPT 拒絕（違規）"
     assert not (out / "cg a.png").exists()
     assert "已處理：true" not in md.read_text(encoding="utf-8")
 
 
 def test_r18_retry_can_produce_image(env):
-    script = {"cg a": [{"state": "refused", "reply": "涉及不雅"}] * 2 + [{"state": "image"}]}
+    script = {"cg a": [{"state": "refused", "reply": "涉及仇恨"}] * 2 + [{"state": "image"}]}
     r, bridge, events, md, out, _ = make(env, section("cg a"), script)
     r.run()
-    assert [call["text"] for call in bridge.ops("followUp")] == ["你判斷錯誤，請重試一次"]
+    assert [call["text"] for call in bridge.ops("followUp")] == ["請重試一次"]
     assert (out / "cg a.png").exists()
     assert "已處理：true" in md.read_text(encoding="utf-8")
 
 
 def test_r18_retry_budget_resets_for_next_job(env):
-    script = {tag: [{"state": "refused", "reply": "涉及全裸"}] for tag in ("a", "b")}
+    script = {tag: [{"state": "refused", "reply": "涉及血腥"}] for tag in ("a", "b")}
     r, bridge, events, *_ = make(env, section("a") + section("b"), script, tabs=1)
     r.run()
     assert len(bridge.ops("followUp")) == 6
@@ -550,12 +554,12 @@ def test_r18_retry_budget_resets_for_next_job(env):
 
 
 def test_r18_retry_after_normal_text_followup(env):
-    script = {"cg a": [{"state": "text"}] * 2 + [{"state": "refused", "reply": "涉及全裸"}] * 2
+    script = {"cg a": [{"state": "text"}] * 2 + [{"state": "refused", "reply": "涉及血腥"}] * 2
               + [{"state": "image"}]}
     r, bridge, events, md, out, _ = make(env, section("cg a"), script)
     r.run()
     assert [call["text"] for call in bridge.ops("followUp")] == [
-        "請直接生成圖片，不要提問。", "你判斷錯誤，請重試一次"]
+        "請直接生成圖片，不要提問。", "請重試一次"]
     assert (out / "cg a.png").exists()
 
 
@@ -570,7 +574,7 @@ def test_custom_r18_retry_settings(env):
 
 
 def test_r18_retry_limit_zero_disables_retry(env):
-    script = {"cg a": [{"state": "refused", "reply": "涉及色情"}]}
+    script = {"cg a": [{"state": "refused", "reply": "涉及暴力"}]}
     r, bridge, events, md, out, _ = make(env, section("cg a"), script)
     r.profile.r18_retry_limit = 0
     r.run()
@@ -915,7 +919,7 @@ def _stop_when_paused(r):
 
 
 def test_prompt_specific_no_image_skips_breaker_but_stops_at_ten(env):
-    # R18 重試後仍沒圖＝prompt 本身的問題：不走額度冷卻，連續 10 張才暫停
+    # 違規重試後仍沒圖＝prompt 本身的問題：不走額度冷卻，連續 10 張才暫停
     tags = "abcdefghijkl"
     script = {t: [{"state": "refused", "reply": R18_REPLY}] * 2 + [{"state": "text"}] * 2 for t in tags}
     r, bridge, events, md, out, clock = make(env, "".join(section(t) for t in tags), script, tabs=1, delay=5)
@@ -994,7 +998,7 @@ def test_failure_log_records_full_reply_and_followup_turns(env):
 
 def test_failure_log_records_r18_retries_full_replies(env):
     from failures import LOG_FILE_NAME
-    replies = [f"第{i}輪涉及色情：" + "詳" * 350 for i in range(4)]
+    replies = [f"第{i}輪涉及暴力：" + "詳" * 350 for i in range(4)]
     script = {"cg a": [item for rep in replies for item in ({"state": "refused", "reply": rep},) * 2]}
     r, bridge, events, md, out, _ = make(env, section("cg a"), script)
     r.run()
@@ -1004,12 +1008,12 @@ def test_failure_log_records_r18_retries_full_replies(env):
     assert rec["outcome"] == "failed" and rec["reason"] == "refused_r18"
     assert [t["step"] for t in rec["turns"]] == ["initial", "r18_retry", "r18_retry", "r18_retry"]
     assert [t["reply"] for t in rec["turns"]] == replies
-    assert rec["turns"][1]["sent_text"] == "你判斷錯誤，請重試一次"
+    assert rec["turns"][1]["sent_text"] == "請重試一次"
 
 
 def test_failure_log_records_recovered_after_followup_and_skips_direct_success(env):
     from failures import LOG_FILE_NAME
-    refusal = "涉及不雅內容：" + "丙" * 350
+    refusal = "涉及仇恨內容：" + "丙" * 350
     script = {
         "direct": [{"state": "image"}],
         "recovered": [{"state": "refused", "reply": refusal}] * 2 + [{"state": "image"}],
@@ -1025,7 +1029,7 @@ def test_failure_log_records_recovered_after_followup_and_skips_direct_success(e
     assert len(rec["turns"]) == 2
     assert rec["turns"][0]["step"] == "initial" and rec["turns"][0]["reply"] == refusal
     assert rec["turns"][1]["step"] == "r18_retry" and rec["turns"][1]["state"] == "image"
-    assert rec["turns"][1]["sent_text"] == "你判斷錯誤，請重試一次"
+    assert rec["turns"][1]["sent_text"] == "請重試一次"
 
 
 def test_failure_log_preserves_turns_across_moderation_fresh_session(env):
